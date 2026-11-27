@@ -4,7 +4,14 @@
 
 **[下载 0.7.10-endfield.6 安装包与完整源码](https://github.com/tanghuang-meow/NAI-Pocket-Endfield/releases/tag/0.7.10-endfield.6)** · [原项目](https://github.com/MayRain-Meow/NAI-Pocket) · [上游 PR #3](https://github.com/MayRain-Meow/NAI-Pocket/pull/3) · [安装与构建](EXPERIENCE.md) · [画廊使用说明](DANBOORU.md)
 
-> 此仓库是个人分支，不是官方发布。上游作者尚未合并本 PR；喜欢原版或需要原项目后续更新，请优先关注原项目。
+> 此仓库是独立公开的个人修改版发布仓库，不是官方发布。上游作者尚未合并相关 PR；喜欢原版或需要原项目后续更新，请优先关注原项目。
+
+## 两个仓库的分工
+
+- **[NAI-Pocket-Endfield](https://github.com/tanghuang-meow/NAI-Pocket-Endfield)**：独立公开仓库，用于发布本修改版的源码、安装包、功能图解和更新说明。
+- **[NAI-Pocket-Contributions](https://github.com/tanghuang-meow/NAI-Pocket-Contributions)**：保留与原项目的 fork 关系，用于维护[上游 PR #3](https://github.com/MayRain-Meow/NAI-Pocket/pull/3)及后续贡献。
+
+两个仓库保留原项目来源、许可证和提交历史。此次拆分只整理发布位置，不改变现有安装包；软件内的项目主页和下载入口继续有效。个人项目入口与发布说明不加入上游 PR 的代码。
 
 ![画廊与标签导入预览，图片为合成测试图](docs/endfield/gallery-preview.png)
 
@@ -19,7 +26,7 @@
 ## 安装
 
 版本 **0.7.10-endfield.6**，versionCode **38**。Android 7.0 及以上 ARM 手机。
-从本仓库 Releases 下载 `NAI-Pocket-0.7.10-endfield.6.apk`。
+从本仓库 Releases 下载 `NAI-Pocket-Endfield-0.7.10-endfield.6.apk`。
 
 - 已装此前 Endfield 独立版：直接覆盖安装，**不要先卸载**；包名和签名沿用。
 - 已装作者原版：可以并存，独立版使用自己的数据目录；不会自动迁移原版账号或图库。
