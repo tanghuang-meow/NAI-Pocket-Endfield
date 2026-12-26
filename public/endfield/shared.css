@@ -19,3 +19,12 @@ dialog, .settings-dialog-body, .trash-image-stage, .module-nav {
   color: var(--ef-ink);
   white-space: nowrap;
 }
+/* Keep the second editor row clear of the 48px settings target. */
+@media (max-width: 720px) {
+  body.editor-tab-active:not(.tag-layout-legacy) #openFeatureMapButton {
+    top: calc(max(4px, env(safe-area-inset-top)) + 53px);
+  }
+  body.editor-tab-active:not(.tag-layout-legacy) #openSettingsButton {
+    color: var(--ef-ink);
+  }
+}

@@ -47,6 +47,13 @@ export async function runSkinChecks({ page, temporary }) {
     await page.locator('#closeSettingsButton').click();
   }
 
+  async function alignTags() {
+    await page.locator('#tagGroups').evaluate(el => {
+      const start = document.querySelector('#editorCommandBar').getBoundingClientRect().bottom + 10;
+      window.scrollBy({ top: el.getBoundingClientRect().top - start, behavior: 'instant' });
+    });
+  }
+
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(() => document.querySelector('#appView')?.getAttribute('aria-busy') === 'false');
@@ -54,7 +61,7 @@ export async function runSkinChecks({ page, temporary }) {
 
   // Seed representative tags across all four semantic categories so tint, contrast and swipe are verified.
   for (const [group, text] of [
-    ['scene', 'moonlight, starry sky, ancient ruins'],
+    ['scene', 'rain, night, city'],
     ['camera', 'wide shot, dutch angle'],
     ['style', 'watercolor, oil painting'],
     ['misc', 'soft light']
@@ -186,20 +193,22 @@ export async function runSkinChecks({ page, temporary }) {
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         const targets = ['#openSettingsButton', '#tagMultiSelectButton', '#floatingGenerateButton',
           '.workspace-nav [data-tab="queue"]', '#mobileMoreButton'];
-        return targets.filter(selector => {
+        const failures = targets.filter(selector => {
           const el = document.querySelector(selector);
           const r = el.getBoundingClientRect();
           return r.width < 32 || r.height < 32 || r.top < 0 || r.left < 0 || r.right > innerWidth + 1 ||
             r.bottom > innerHeight + 1 || !el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
         });
+        const help = document.querySelector('#openFeatureMapButton').getBoundingClientRect();
+        const gear = document.querySelector('#openSettingsButton').getBoundingClientRect();
+        const multi = document.querySelector('#tagMultiSelectButton').getBoundingClientRect();
+        if (help.top < gear.bottom || help.left < multi.right) failures.push('overlap with help button');
+        return failures;
       });
       assert.deepEqual(unavailable, [], `${skin} ${width}x${height} controls stay visible and tappable`);
     }
     // Align the same editor sections for side-by-side visual review.
-    await page.locator('#tagGroups').evaluate(el => {
-      const start = document.querySelector('#editorCommandBar').getBoundingClientRect().bottom + 10;
-      window.scrollBy({ top: el.getBoundingClientRect().top - start, behavior: 'instant' });
-    });
+    await alignTags();
     await page.screenshot({ path: path.join(temporary, `style-${skin}.png`) });
     const chips = page.locator('#editorTab .tag-chip[data-group="scene"]');
     await chips.first().evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
@@ -213,6 +222,7 @@ export async function runSkinChecks({ page, temporary }) {
     await touch('touchEnd');
     assert.equal(await page.locator('#tagMultiSelectButton').getAttribute('aria-pressed'), 'true', `${skin} swipe enters multi-select`);
     assert.equal(await chips.locator('.tag-copy[aria-pressed="true"]').count(), 3, `${skin} swipe selects all 3 tags`);
+    await alignTags();
     await page.screenshot({ path: path.join(temporary, `skin-${skin}-swipe-multi.png`) });
     const [first, second] = await chips.locator('.tag-copy').evaluateAll(buttons => buttons.slice(0, 2).map(button => {
       const r = button.getBoundingClientRect();
