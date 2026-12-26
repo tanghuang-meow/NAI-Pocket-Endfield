@@ -5,6 +5,8 @@ import { validVibeKey } from './vibe-format.js';
 import { createImageComparison } from './image-compare-panel.js';
 import { applyComparisonSelection } from './image-compare.js';
 import { installImageViewer } from './image-viewer.js';
+import { createTagSelection } from './tag-selection.js';
+import { createTagSelectionView, chipNode, paintSelection, visibleTagRefs } from './tag-selection-view.js';
 import { tagDragEdgeSpeed, tagDragScrollStep } from './tag-drag-scroll.js';
 import {
   tokenizePrompt as tokenizePromptUtil,
@@ -2825,7 +2827,7 @@ function bindLongPressTagDrag(card, sourceRef, tag) {
 
   // Touch: a stationary 360 ms hold enters drag mode. Before that, normal vertical swipes still scroll the page.
   card.addEventListener('touchstart', event => {
-    if (tagMultiSelect || event.touches.length !== 1 || !eligibleSurface(event.target) || activeTagDrag) return;
+    if (tagSelection.multi || event.touches.length !== 1 || !eligibleSurface(event.target) || activeTagDrag) return;
     const touch = event.touches[0];
     const pending = {
       dragging: false,
@@ -2871,7 +2873,7 @@ function bindLongPressTagDrag(card, sourceRef, tag) {
 
   // Desktop: the visible handle starts immediately, avoiding HTML5 drag-and-drop inconsistencies.
   card.querySelector('.drag-handle')?.addEventListener('pointerdown', event => {
-    if (tagMultiSelect || event.pointerType !== 'mouse' || event.button !== 0 || activeTagDrag) return;
+    if (tagSelection.multi || event.pointerType !== 'mouse' || event.button !== 0 || activeTagDrag) return;
     event.preventDefault();
     const pending = { dragging: false, sourceRef, tagId: tag.id, originCard: card, startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY };
     activeTagDrag = pending;
@@ -3186,7 +3188,7 @@ function renderCharacters() {
     prepareTagDropZone(ucList, { scope: 'character', characterId: ch.id, kind: 'uc' });
     ch.promptTags.forEach(tag => promptList.append(createCharacterTagCard(ch.id, 'prompt', tag)));
     ch.ucTags.forEach(tag => ucList.append(createCharacterTagCard(ch.id, 'uc', tag)));
-    if (tagSelection.size) requestAnimationFrame(renderTagDock);
+    if (tagSelection.size) requestAnimationFrame(() => renderTagDock());
     const ucDetails = card.querySelector(`[data-character-uc-id="${ch.id}"]`);
     ucDetails?.addEventListener('toggle', () => {
       const summaryState = ucDetails.querySelector('.character-uc-summary em');
@@ -3479,9 +3481,11 @@ function createLegacyTagCard(groupKey, tag) {
 // Plana-style bilingual chips. A tap selects a chip; every action lives in the
 // bottom selection dock instead of buttons repeated on each Tag.
 
-const tagSelection = new Map();
-let tagMultiSelect = false;
-const tagRefKey = ref => ref.scope === 'character' ? `c|${ref.characterId}|${ref.kind}|${ref.id}` : ref.scope === 'uc' ? `u|${ref.id}` : `g|${ref.groupKey}|${ref.id}`;
+const tagSelection = createTagSelection();
+const tagView = createTagSelectionView({
+  dock: els.tagSelectionDock, escapeHtml, artistJumpLinkHtml, hasLegacyBrackets, bindHoldRepeat,
+  stepSelectedTagWeights, finiteTagWeight, formatTagWeight
+});
 
 // Artist Tags: the cache holds many shapes (画师：x, 艺术家：x, the bare name,
 // leftovers like "0.5:: artist: x" or "[[[ARTIST: x]]]"). Show one form:
@@ -3499,42 +3503,16 @@ function artistTranslationLine(text, translation) {
   return meaningful ? `画师 · ${rest}` : '画师';
 }
 
-function tagChipWeightClass(weight) {
-  const value = finiteTagWeight(weight);
-  if (value < 0) return 'negative-weight';
-  if (value > 1) return 'weight-up';
-  if (value < 1) return 'weight-down';
-  return '';
-}
-
 function createTagChip(ref, tag) {
-  const card = document.createElement('div');
-  const selected = tagSelection.has(tagRefKey({ ...ref, id: tag.id }));
+  const selected = tagSelection.has({ ...ref, id: tag.id });
   const artistIdentity = identifyArtistTag(tag.text, artistOverrides), artist = artistIdentity.recognized;
-  card.className = ['tag-card', 'tag-chip', ref.scope === 'character' ? 'character-tag-card' : '', tag.enabled === false ? 'disabled' : '',
-    tagChipWeightClass(tag.weight), selected ? 'selected' : '', artist ? 'is-artist' : '', artistUnverified(artistIdentity) ? 'is-unverified-artist' : ''].filter(Boolean).join(' ');
-  card.dataset.tagId = tag.id;
-  if (ref.scope === 'character') { card.dataset.characterId = ref.characterId; card.dataset.characterKind = ref.kind; }
-  else if (ref.scope === 'uc') card.dataset.ucChip = '1';
-  else card.dataset.group = ref.groupKey;
   const cachedTranslation = tag.translation || translationCache.get(tag.text.toLowerCase()) || '';
   if (cachedTranslation && !tag.translation) tag.translation = cachedTranslation;
   const translation = artist || /^\s*artist\s*:/i.test(tag.text) ? artistTranslationLine(tag.text, cachedTranslation) : cachedTranslation;
-  const weight = finiteTagWeight(tag.weight);
-  const artistTarget = ref.scope === 'character' ? { scope: 'character', characterId: ref.characterId, kind: ref.kind, tagId: tag.id }
-    : ref.scope === 'global' ? { scope: 'global', groupKey: ref.groupKey, tagId: tag.id } : null;
-  card.innerHTML = `
-    ${artist ? artistJumpLinkHtml(tag.text, 'chip-artist-jump', artistTarget) : ''}
-    <button type="button" class="tag-copy" data-action="select" aria-pressed="${selected}" title="点选后在底部操作；长按拖动">
-      <span class="chip-line"><strong>${escapeHtml(tag.text)}</strong>${weight !== 1 ? `<em class="chip-weight">×${escapeHtml(formatTagWeight(weight))}</em>` : ''}${hasLegacyBrackets(tag) ? `<em class="bracket-mark" title="保留原始括号写法 ${escapeHtml(tag.raw)}；改权重后转为数字格式">${tag.raw.startsWith('[') ? '[ ]' : '{ }'}</em>` : ''}${tag.bundle ? '<em class="bundle-mark">整块</em>' : ''}</span>
-      <small class="tag-translation ${translation ? '' : 'missing'}">${escapeHtml(translation || '暂无释义')}</small>
-    </button>
-    <span class="drag-handle" title="拖动到其他分组或角色" aria-hidden="true">⋮⋮</span>`;
-  card.classList.toggle('translations-hidden', !translationVisible());
-  // Weight bar: length ∝ |weight| — ×0 none, ×1 half, ×2 and above full;
-  // negative weights grow in red. Set through the CSSOM (CSP-safe).
-  card.style.setProperty('--wspan', String(Math.min(1, Math.abs(weight) / 2)));
-  card.dataset.searchText = `${tag.text} ${translation}`;
+  const card = tagView.chip({
+    ref, tag, selected, artist, unverified: artistUnverified(artistIdentity),
+    translation, showTranslation: translationVisible()
+  });
   // Global UC chips move through the dock only; drag targets are Tag lists.
   if (ref.scope !== 'uc') bindLongPressTagDrag(card, ref.scope === 'character' ? { scope: 'character', characterId: ref.characterId, kind: ref.kind } : { scope: 'global', groupKey: ref.groupKey }, tag);
   bindWeightScrub(card, ref, tag);
@@ -3544,7 +3522,7 @@ function createTagChip(ref, tag) {
     if (quickDeleteMode) { event.preventDefault(); event.stopPropagation(); return quickDeleteTag({ ...ref, id: tag.id }); }
     if (!event.target.closest('[data-action="select"]')) return;
     event.preventDefault();
-    toggleTagSelection({ ...ref, id: tag.id }, { additive: tagMultiSelect || event.ctrlKey || event.metaKey || event.shiftKey });
+    toggleTagSelection({ ...ref, id: tag.id }, { additive: tagSelection.multi || event.ctrlKey || event.metaKey || event.shiftKey });
   });
   return card;
 }
@@ -3565,14 +3543,6 @@ function createCharacterTagCard(characterId, kind, tag) {
   return tagLayout() === 'legacy' ? createLegacyCharacterTagCard(characterId, kind, tag) : createTagChip({ scope: 'character', characterId, kind }, tag);
 }
 
-function chipNode(ref) {
-  const id = CSS.escape(ref.id);
-  if (ref.scope === 'uc') return document.querySelector(`.tag-chip[data-uc-chip][data-tag-id="${id}"]`);
-  return ref.scope === 'character'
-    ? document.querySelector(`.tag-chip[data-tag-id="${id}"][data-character-id="${CSS.escape(ref.characterId)}"][data-character-kind="${CSS.escape(ref.kind)}"]`)
-    : document.querySelector(`.tag-chip[data-tag-id="${id}"][data-group="${CSS.escape(ref.groupKey)}"]`);
-}
-
 // Undo, drag or the edit dialog may move a selected Tag; follow it by id.
 function locateTagById(id) {
   for (const [groupKey] of GROUP_DEFS) if ((appState.groups[groupKey] || []).some(tag => tag.id === id)) return { scope: 'global', groupKey, id };
@@ -3585,95 +3555,39 @@ function locateTagById(id) {
 }
 
 function selectedTagEntries() {
-  const entries = [];
-  for (const [key, ref] of [...tagSelection]) {
-    let current = ref, found = getScopedTag(ref);
-    if (!found) {
-      current = locateTagById(ref.id);
-      found = current && getScopedTag(current);
-      tagSelection.delete(key);
-      if (found) tagSelection.set(tagRefKey(current), current);
-    }
-    if (found) entries.push({ ref: current, ...found });
-  }
-  return entries;
+  return tagSelection.entries(getScopedTag, locateTagById);
 }
 
 function paintTagSelection() {
-  document.querySelectorAll('.tag-chip.selected').forEach(node => {
-    node.classList.remove('selected');
-    node.querySelector('.tag-copy')?.setAttribute('aria-pressed', 'false');
-  });
-  for (const { ref } of selectedTagEntries()) {
-    const node = chipNode(ref);
-    node?.classList.add('selected');
-    node?.querySelector('.tag-copy')?.setAttribute('aria-pressed', 'true');
-  }
-  renderTagDock();
+  const entries = selectedTagEntries();
+  paintSelection(entries);
+  renderTagDock(entries);
 }
 
 function toggleTagSelection(ref, { additive = false } = {}) {
-  const key = tagRefKey(ref);
-  if (tagSelection.has(key)) tagSelection.delete(key);
-  else {
-    if (!additive) tagSelection.clear();
-    tagSelection.set(key, ref);
-  }
+  tagSelection.toggle(ref, additive);
   paintTagSelection();
 }
 
 function clearTagSelection() {
-  if (!tagSelection.size && !tagMultiSelect) return;
-  tagSelection.clear();
-  tagMultiSelect = false;
+  if (!tagSelection.size && !tagSelection.multi) return;
+  tagSelection.setMulti(false);
   paintTagSelection();
 }
 
 function setTagMultiSelect(on) {
-  tagMultiSelect = Boolean(on);
-  if (tagMultiSelect) {
+  tagSelection.setMulti(on);
+  if (tagSelection.multi) {
     setQuickDelete(false);
     if (editMode.text) setEditMode({ text: false });
     if (activeTagDrag) finishTagDrag({ commit: false });
     activeScrub = null;
-  } else tagSelection.clear();
+  }
   paintTagSelection();
 }
 
-function renderTagBatchActions(entries) {
-  const host = $('#tagBatchActions');
-  const button = $('#tagMultiSelectButton');
-  document.body.classList.toggle('tag-multi-select', tagMultiSelect);
-  if (button) {
-    button.setAttribute('aria-pressed', String(tagMultiSelect));
-    button.textContent = tagMultiSelect ? '完成' : '多选';
-  }
-  if (!host) return;
-  host.hidden = !tagMultiSelect;
-  if (!tagMultiSelect) { host.replaceChildren(); return; }
-  host.innerHTML = `
-    <div class="tag-batch-summary">
-      <strong aria-live="polite">已选 ${entries.length} 个 Tag</strong>
-      <button type="button" data-tag-batch="all" title="选择当前展开区域内可见的 Tag">全选可见</button>
-      <button type="button" data-tag-batch="clear" ${entries.length ? '' : 'disabled'}>清空选择</button>
-    </div>
-    <div class="tag-batch-tools">
-      <label class="tag-batch-move"><span>移动到</span><select data-tag-batch="move" aria-label="批量移动到" ${entries.length ? '' : 'disabled'}><option value="">选择目标区域…</option>${tagMoveOptions()}</select></label>
-      <button type="button" data-tag-batch="delete" ${entries.length ? '' : 'disabled'}>删除所选</button>
-      ${inspirationLibrary ? `<button type="button" data-tag-batch="inspiration" ${entries.length?'':'disabled'}>收藏所选</button>` : ''}
-    </div>
-    ${entries.length ? '' : '<p>点选 Tag；可切换分区继续选择，再一起移动。</p>'}`;
-}
-
 function selectVisibleTags() {
-  document.querySelectorAll('#editorTab .tag-chip').forEach(node => {
-    if (!node.getClientRects().length || getComputedStyle(node).visibility === 'hidden') return;
-    const id = node.dataset.tagId;
-    const ref = node.dataset.ucChip ? { scope: 'uc', id }
-      : node.dataset.characterId ? { scope: 'character', characterId: node.dataset.characterId, kind: node.dataset.characterKind, id }
-      : { scope: 'global', groupKey: node.dataset.group, id };
-    tagSelection.set(tagRefKey(ref), ref);
-  });
+  tagSelection.setSelected(visibleTagRefs(), true);
   paintTagSelection();
 }
 
@@ -3681,130 +3595,24 @@ function selectVisibleTags() {
 function refreshTagChip(entry) {
   const node = chipNode(entry.ref);
   if (node) node.replaceWith(createTagChip(entry.ref, entry.tag));
-  paintChipQuickActions();
+  tagView.paintQuickActions(selectedTagEntries(), tagSelection.multi);
   positionTagDock();
 }
 
-function tagMoveOptions() {
-  const options = GROUP_DEFS.map(([key, label]) => `<option value="g|${escapeHtml(key)}">全局 · ${escapeHtml(label)}</option>`);
-  options.push('<option value="u">全局 · 负面（UC）</option>');
-  appState.characters.forEach((character, index) => {
-    const name = `角色 ${index + 1}${character.name ? ` · ${escapeHtml(character.name)}` : ''}`;
-    options.push(`<option value="c|${escapeHtml(character.id)}|prompt">${name} · Prompt</option>`, `<option value="c|${escapeHtml(character.id)}|uc">${name} · UC</option>`);
+function renderTagDock(entries = selectedTagEntries()) {
+  tagView.render({
+    entries, multi: tagSelection.multi, groups: GROUP_DEFS,
+    characters: appState.characters, canCollect: Boolean(inspirationLibrary)
   });
-  return options.join('');
+  if (entries.length && !tagSelection.multi) updateTagHistoryButtons();
 }
 
-// Since 1.6.45 the controls open inline: a slim strip right under the selected
-// chip's row (no bar at the bottom of the screen). Weight stepper (tap the
-// value to reset), a labeled 停用 / 启用, ✎, delete, and "更多" for the rest.
-let tagDockMoreOpen = false;
-let tagDockHome = null;
-const dockIcon = path => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
-const DOCK_ICONS = Object.freeze({
-  edit: 'M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4',
-  delete: 'M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12M10.5 11v5M13.5 11v5',
-  disable: 'M3 3l18 18M10.6 6.1A9.5 9.5 0 0 1 12 6c5 0 9 6 9 6a15 15 0 0 1-3 3.5M6.5 7.5C4.3 9 3 12 3 12s4 6 9 6a8 8 0 0 0 3.5-.8',
-  enable: 'M3 12s4-6 9-6 9 6 9 6-4 6-9 6-9-6-9-6zM12 9.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5',
-  more: 'M5 12h.01M12 12h.01M19 12h.01',
-  close: 'M6 6l12 12M18 6L6 18',
-  move: 'M4 7h6l2 2h8v9H4zM11 13.5h6M14.5 11l2.5 2.5-2.5 2.5',
-  copy: 'M8 8h11v11H8zM5 15V5h10',
-  multi: 'M7 4h13v13M4 7h13v13H4zM8 13.5l2 2 4-4',
-  reset: 'M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4',
-  retranslate: 'M4 5h8M8 3v2M5.5 9c1 2.5 3 4.5 6 5.5M10.5 5c-.8 4-3 7-6.5 9M13 21l4-9 4 9M14.3 18h5.4'
-});
-
-function renderTagDock() {
-  const dock = els.tagSelectionDock;
-  if (!dock) return;
-  const entries = selectedTagEntries();
-  renderTagBatchActions(entries);
-  document.body.classList.toggle('tag-selection-active', entries.length > 0);
-  dock.classList.toggle('hidden', !entries.length || tagMultiSelect);
-  paintChipQuickActions(entries);
-  // With nothing selected the strip goes back to its home, so a list re-render
-  // never leaves it detached from the page.
-  tagDockHome ??= { parent: dock.parentElement, next: dock.nextSibling };
-  if (!entries.length || tagMultiSelect) { dock.innerHTML = ''; tagDockMoreOpen = false; if (tagDockHome.parent && dock.parentElement !== tagDockHome.parent) tagDockHome.parent.insertBefore(dock, tagDockHome.next?.parentElement === tagDockHome.parent ? tagDockHome.next : null); return; }
-  const single = entries.length === 1 ? entries[0] : null;
-  const allDisabled = entries.every(entry => entry.tag.enabled === false);
-  const hasUc = entries.some(entry => entry.ref.scope === 'uc');
-  const artistTarget = single ? (single.ref.scope === 'character'
-    ? { scope: 'character', characterId: single.ref.characterId, kind: single.ref.kind, tagId: single.tag.id }
-    : { scope: 'global', groupKey: single.ref.groupKey, tagId: single.tag.id }) : null;
-  const iconButton = (action, icon, label, extra = '') => `<button type="button" class="tag-dock-icon-button" data-dock="${action}" aria-label="${label}" title="${label}" ${extra}>${dockIcon(DOCK_ICONS[icon])}</button>`;
-  const tool = (action, icon, label, extra = '') => `<button type="button" class="tag-dock-tool" data-dock="${action}" ${extra}>${dockIcon(DOCK_ICONS[icon])}<small>${label}</small></button>`;
-  dock.innerHTML = `
-    <div class="tag-dock-bar">
-      <span class="tag-dock-count" aria-live="polite">${single ? '' : `已选 ${entries.length}`}</span>
-      <div class="tag-dock-stepper">
-        <button type="button" data-dock="minus" aria-label="降低权重，长按连续">−</button>
-        <button type="button" class="tag-dock-weight" data-dock-weight data-dock="weight-reset" title="点按恢复 ×1"></button>
-        <button type="button" data-dock="plus" aria-label="提高权重，长按连续">＋</button>
-      </div>
-      <span class="tag-dock-spacer"></span>
-      <button type="button" class="tag-dock-toggle" data-dock="toggle" aria-pressed="${allDisabled}" ${hasUc ? 'disabled title="全局 UC 以纯文本保存，无法保留停用状态"' : ''}>${dockIcon(DOCK_ICONS[allDisabled ? 'enable' : 'disable'])}<span>${allDisabled ? '启用' : '停用'}</span></button>
-      ${single && !hasUc ? iconButton('edit', 'edit', '编辑文本、释义与权重') : ''}
-      ${iconButton('delete', 'delete', '删除', 'data-tone="danger"')}
-      ${iconButton('more', 'more', '更多', `aria-expanded="${tagDockMoreOpen}"`)}
-      ${iconButton('close', 'close', '取消选择')}
-    </div>
-    <div class="tag-dock-toolbar" ${tagDockMoreOpen ? '' : 'hidden'}>
-      <label class="tag-dock-tool tag-dock-move">${dockIcon(DOCK_ICONS.move)}<small>移动</small><select data-dock="move" aria-label="移动到"><option value="">移动到…</option>${tagMoveOptions()}</select></label>
-      ${tool('copy', 'copy', '复制')}
-      ${inspirationLibrary ? tool('inspiration','copy','收藏灵感') : ''}
-      ${tool('multi', 'multi', '多选', `aria-pressed="${tagMultiSelect}"`)}
-      ${single ? artistJumpLinkHtml(single.tag.text, 'tag-dock-tool tag-artist-jump', artistTarget) : ''}
-      ${tool('retranslate', 'retranslate', '重新翻译')}
-      ${tool('reset-weight', 'reset', '重置权重')}
-      ${entries.some(entry => hasLegacyBrackets(entry.tag)) ? tool('brackets', 'reset', '括号转数字') : ''}
-    </div>`;
-  updateTagDockValues(entries);
-  bindHoldRepeat(dock.querySelector('[data-dock="minus"]'), () => stepSelectedTagWeights(-1));
-  bindHoldRepeat(dock.querySelector('[data-dock="plus"]'), () => stepSelectedTagWeights(1));
-  positionTagDock();
-}
-
-// Place the strip in the Tag list right after the last chip on the selected
-// chip's row, so the row stays whole and the strip opens beneath it. Drop
-// targets count only .tag-card children, so the strip never shifts indexes.
 function positionTagDock() {
-  const dock = els.tagSelectionDock;
-  if (!dock || dock.classList.contains('hidden')) return;
-  const anchor = chipNode(selectedTagEntries().at(-1)?.ref);
-  if (!anchor?.parentElement) return;
-  let last = anchor;
-  for (let next = anchor.nextElementSibling; next; next = next.nextElementSibling) {
-    if (next === dock) continue;
-    if (!next.classList.contains('tag-card') || next.offsetTop !== anchor.offsetTop) break;
-    last = next;
-  }
-  if (last.nextElementSibling !== dock) last.after(dock);
-}
-
-// Quick ✎ / × on the single selected chip.
-function paintChipQuickActions(entries = selectedTagEntries()) {
-  document.querySelectorAll('.chip-quick').forEach(node => node.remove());
-  // The inline strip under the chip carries ✎ and delete now.
-  if (els.tagSelectionDock || entries.length !== 1 || tagMultiSelect || tagLayout() === 'legacy') return;
-  const [{ ref }] = entries;
-  const chip = chipNode(ref);
-  if (!chip) return;
-  const quick = document.createElement('span');
-  quick.className = 'chip-quick';
-  quick.innerHTML = `${ref.scope === 'uc' ? '' : `<button type="button" data-chip-quick="edit" aria-label="编辑">${dockIcon(DOCK_ICONS.edit)}</button>`}<button type="button" data-chip-quick="delete" aria-label="删除" data-tone="danger">${dockIcon(DOCK_ICONS.close)}</button>`;
-  chip.append(quick);
+  tagView.position(selectedTagEntries().at(-1)?.ref);
 }
 
 function updateTagDockValues(entries = selectedTagEntries()) {
-  const output = els.tagSelectionDock?.querySelector('[data-dock-weight]');
-  if (output) {
-    const weights = [...new Set(entries.map(entry => finiteTagWeight(entry.tag.weight)))];
-    output.textContent = weights.length === 1 ? `×${formatTagWeight(weights[0])}` : '混合';
-  }
-  const atOne = entries.every(entry => finiteTagWeight(entry.tag.weight) === 1);
-  els.tagSelectionDock?.querySelectorAll('[data-dock="reset-weight"], [data-dock="weight-reset"]').forEach(button => { button.disabled = atOne; });
+  tagView.updateWeights(entries);
   updateTagHistoryButtons();
 }
 
@@ -3820,7 +3628,7 @@ function stepSelectedTagWeights(direction) {
   }
   if (!changed) return;
   syncUcChipsIfTouched(entries.map(entry => entry.ref));
-  tagHistory.mergeKey = `weight:${[...tagSelection.keys()].sort().join(',')}`;
+  tagHistory.mergeKey = `weight:${tagSelection.keys().sort().join(',')}`;
   compilePromptToPreview();
   updateTagDockValues(entries);
 }
@@ -3864,7 +3672,7 @@ function moveSelectedTags(value) {
       changed += 1;
     }
     tagSelection.clear();
-    if (!tagMultiSelect) for (const ref of moved) tagSelection.set(tagRefKey(ref), ref);
+    if (!tagSelection.multi) tagSelection.setSelected(moved, true);
     if (changed) {
       syncUcChipsIfTouched([target, ...entries.map(entry => entry.ref)]);
       refreshTagEditor();
@@ -3950,8 +3758,8 @@ function handleTagDockClick(event) {
   if (action === 'close') return clearTagSelection();
   if (action === 'undo') return stepTagHistory(-1);
   if (action === 'redo') return stepTagHistory(1);
-  if (action === 'multi') return setTagMultiSelect(!tagMultiSelect);
-  if (action === 'more') { tagDockMoreOpen = !tagDockMoreOpen; return renderTagDock(); }
+  if (action === 'multi') return setTagMultiSelect(!tagSelection.multi);
+  if (action === 'more') { tagView.toggleMore(); return renderTagDock(); }
   if (!entries.length) return;
   if (action === 'edit' && entries.length === 1) {
     const { ref } = entries[0];
@@ -4018,8 +3826,7 @@ function resetTagHistory() {
   tagHistory.redo.length = 0;
   tagHistory.last = tagStateSnapshot();
   tagHistory.at = 0;
-  tagSelection.clear();
-  tagMultiSelect = false;
+  tagSelection.setMulti(false);
   renderTagDock();
   updateTagHistoryButtons();
 }
@@ -4176,10 +3983,10 @@ function applyEditMode() {
 function setEditMode(patch) {
   if (pendingPromptConflict && (patch.text === false || patch.side === 'negative')) { resolvePromptConflict(); return; }
   if (directPromptEdited && (patch.text === false || patch.side === 'negative')) compilePromptToPreview(true);
-  if (patch.text === true && tagMultiSelect) clearTagSelection();
+  if (patch.text === true && tagSelection.multi) clearTagSelection();
   Object.assign(editMode, patch);
   applyEditMode();
-  if (tagMultiSelect) paintTagSelection();
+  if (tagSelection.multi) paintTagSelection();
 }
 
 // New layout: the image workflow is three flat tool rows (图生图 / Vibe /
@@ -5239,7 +5046,7 @@ function quickDeleteTag(ref) {
 const SELECTION_KEEPERS = '.tag-chip, #tagSelectionDock, #tagBatchActions, #tagMultiSelectButton, dialog, .command-menu, #commandMenuButton, [data-history], #tagUndoButton, #tagRedoButton, .tag-drag-ghost, .codex-detail, .params-sheet-open .sticky-settings, .position-sheet';
 function bindTapOutsideToClear() {
   document.addEventListener('click', event => {
-    if (tagMultiSelect || !tagSelection.size || tagLayout() === 'legacy' || Date.now() < tagDragSuppressClickUntil) return;
+    if (tagSelection.multi || !tagSelection.size || tagLayout() === 'legacy' || Date.now() < tagDragSuppressClickUntil) return;
     // The path is fixed at dispatch time, so a strip button that re-rendered
     // the strip (and is now detached) still counts as inside it.
     if (event.composedPath().some(node => node instanceof Element && node.matches(SELECTION_KEEPERS))) return;
@@ -5252,22 +5059,6 @@ function bindTapOutsideToClear() {
 // ~22px). Only selected chips respond, vertical moves still scroll, and the
 // whole swipe is a single undo step.
 const SCRUB_STEP_PX = 22;
-function paintChipWeight(card, weight) {
-  card.classList.remove('weight-up', 'weight-down', 'negative-weight');
-  const cls = tagChipWeightClass(weight);
-  if (cls) card.classList.add(cls);
-  card.style.setProperty('--wspan', String(Math.min(1, Math.abs(weight) / 2)));
-  card.querySelector('.bracket-mark')?.remove();
-  let badge = card.querySelector('.chip-weight');
-  if (weight === 1) { badge?.remove(); return; }
-  if (!badge) {
-    badge = document.createElement('em');
-    badge.className = 'chip-weight';
-    card.querySelector('.chip-line strong')?.after(badge);
-  }
-  badge.textContent = `×${formatTagWeight(weight)}`;
-}
-
 // The swipe is tracked at document level by Tag id, so a re-render of the
 // chip mid-gesture (translations arriving, list refresh) does not break it.
 let activeScrub = null;
@@ -5280,7 +5071,7 @@ function scrubTarget() {
 
 function bindWeightScrub(card, ref, tag) {
   card.addEventListener('pointerdown', event => {
-    if (tagMultiSelect || !card.classList.contains('selected') || quickDeleteMode || event.button > 0 || !event.target.closest('.tag-copy')) return;
+    if (tagSelection.multi || !card.classList.contains('selected') || quickDeleteMode || event.button > 0 || !event.target.closest('.tag-copy')) return;
     activeScrub = { id: event.pointerId, ref, tagId: tag.id, x: event.clientX, y: event.clientY, start: finiteTagWeight(tag.weight), steps: 0, active: false };
   });
 }
@@ -5306,7 +5097,7 @@ function bindWeightScrubDocument() {
     let weight = scrub.start;
     for (let i = 0; i < Math.abs(steps); i += 1) weight = stepTagWeight(weight, Math.sign(steps));
     target.tag.weight = weight;
-    if (target.card) paintChipWeight(target.card, weight);
+    if (target.card) tagView.paintChipWeight(target.card, weight);
     updateTagDockValues();
     navigator.vibrate?.(4);
   }, { passive: false });
@@ -5334,7 +5125,7 @@ function bindNewLayoutControls() {
   bindTapOutsideToClear();
   bindWeightScrubDocument();
   $('#quickDeleteButton')?.addEventListener('click', () => setQuickDelete(!quickDeleteMode));
-  $('#tagMultiSelectButton')?.addEventListener('click', () => setTagMultiSelect(!tagMultiSelect));
+  $('#tagMultiSelectButton')?.addEventListener('click', () => setTagMultiSelect(!tagSelection.multi));
   $('#tagBatchActions')?.addEventListener('click', event => {
     const action = event.target.closest('[data-tag-batch]')?.dataset.tagBatch;
     if (action === 'all') selectVisibleTags();
@@ -12232,7 +12023,7 @@ function initBindings() {
   $('#tagUndoButton')?.addEventListener('click', () => stepTagHistory(-1));
   $('#tagRedoButton')?.addEventListener('click', () => stepTagHistory(1));
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && (tagSelection.size || tagMultiSelect) && !document.querySelector('dialog[open]')) { clearTagSelection(); return; }
+    if (event.key === 'Escape' && (tagSelection.size || tagSelection.multi) && !document.querySelector('dialog[open]')) { clearTagSelection(); return; }
     const typing = event.target.closest?.('input, textarea, select, [contenteditable="true"]') || document.querySelector('dialog[open]');
     if (!typing && tagSelection.size && (event.key === 'Delete' || event.key === 'Backspace')) { event.preventDefault(); deleteSelectedTags(); return; }
     if (typing || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'z' || !$('#editorTab')?.classList.contains('active')) return;
