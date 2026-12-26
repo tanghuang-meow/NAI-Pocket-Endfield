@@ -352,8 +352,9 @@ async function rpc(name,args) {
         tag_string_artist: 'fixture_artist second_fixture_artist',
         tag_string_meta: ['highres', ...Array.from({length:102}, (_, i) => `fixture_${i}`), 'rare_fixture_tag', 'last_fixture_tag'].join(' ')
       } : {});
+      const emptyPage = (referenceNavigation && page === 99) || tags.includes('fixture_empty');
       const data=/\/\d+\.json$/.test(url.pathname)?makePost(Number(url.pathname.match(/\d+/)[0])):
-        referenceNavigation&&page===99?[]:Array.from({length:count},(_,i)=>makePost((tags.includes('fixture_fast')?9000:page*100)+i));
+        emptyPage?[]:Array.from({length:count},(_,i)=>makePost((tags.includes('fixture_fast')?9000:page*100)+i));
       return {status:200,headers:{'content-type':'application/json'},body:Buffer.from(JSON.stringify(data)).toString('base64')};
     }
     if(url.hostname==='cdn.donmai.us' && url.pathname.startsWith('/booru-fixture/')){

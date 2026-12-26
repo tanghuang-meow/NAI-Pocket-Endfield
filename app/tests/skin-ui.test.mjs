@@ -251,6 +251,42 @@ export async function runSkinChecks({ page, temporary, nativeBars }) {
   // Reduced motion disables transitions across non-Endfield skins.
   assert.equal(await page.locator('.floating-generate-button').evaluate(el => getComputedStyle(el).transitionDuration), '0s');
 
+  // An empty result shows both the jump bar and disabled paging controls.
+  await page.setViewportSize({ width: 348, height: 704 });
+  await page.locator('[data-tab="codex"]').click();
+  await page.locator('.booru-card').first().waitFor();
+  await page.locator('#booruQuery').fill('fixture_empty');
+  await page.locator('#booruSearchForm [type=submit]').click();
+  await page.locator('#booruStatus').filter({ hasText: '当前 0 张' }).waitFor();
+  assert.ok(await page.locator('#booruNext').isDisabled());
+  for (const skin of skins) {
+    for (const palette of palettes) {
+      await selectAppearance(skin, palette);
+      const label = `${skin}/${palette}`;
+      if (palette === 'light' || palette === 'dark') {
+        await page.screenshot({ path: path.join(temporary, `gallery-${skin}-${palette}.png`) });
+      }
+      // Compare the source colors before the disabled state's opacity is applied.
+      const checkButton = async selector => {
+        const { color, background } = await visual(selector);
+        const ratio = contrast(color, background);
+        assert.ok(ratio >= 4.5, `${label} ${selector} text contrast ${ratio.toFixed(2)}`);
+        return background;
+      };
+      assert.notDeepEqual(await checkButton('#referenceBooru'), await checkButton('#referenceCodex'),
+        `${label} distinguishes the active tab`);
+      for (const id of ['booruLibrary', 'booruSettings', 'booruBackFive', 'booruJumpSubmit',
+        'booruForwardFive', 'booruPrevious', 'booruMore', 'booruNext']) await checkButton('#' + id);
+      await checkButton('#booruSearchForm [type=submit]');
+      await page.locator('#booruSettings').click();
+      await checkButton('.booru-settings .booru-primary');
+      await checkButton('.booru-settings .booru-close');
+      await page.locator('.booru-settings .booru-close').click();
+    }
+  }
+  await page.locator('[data-tab="editor"]').click();
+  console.log('PASS gallery tabs, search, paging and dialog contrast across 5 skins and 4 palettes');
+
   // Restore default skin cleanly.
   await selectAppearance('endfield', 'light');
   assert.equal(await page.locator('html').getAttribute('data-ef-skin'), 'endfield');

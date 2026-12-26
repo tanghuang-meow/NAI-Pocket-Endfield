@@ -59,6 +59,9 @@ async function buildCompatCss(out, sheets, { stripShape, optionalSheets = [] }) 
       rule.walkDecls(decl => {
         const p = decl.prop;
         if (p.startsWith('--') && /#[0-9a-f]{3,8}\b|rgba?\(/i.test(decl.value)) {
+          // The base sheet already binds this color to the palette. Its literal fallback
+          // is for the standard build and must not override that binding in a skin.
+          if (/^var\(\s*--ef-[\w-]+\s*,/.test(decl.value)) { decl.remove(); return; }
           if (p === '--chip-hue') { decl.value = 'var(--hue, var(--ef-muted))'; return; }
           const semantic = /^--hue2?$/.test(p) && semanticHues[decl.value.trim().toLowerCase()];
           if (semantic) { decl.value = `var(${semantic})`; return; }

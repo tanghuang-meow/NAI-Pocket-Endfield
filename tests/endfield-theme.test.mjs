@@ -50,6 +50,7 @@ test('built head sets valid palette and skin before paint, and compat-colors kee
   for (const sheet of ['styles.css', 'workspace.css', 'tag-chips.css', 'artist-browser.css', 'artist-library.css', 'native.css']) {
     await fs.writeFile(path.join(out, sheet), '.fixture { color: #eee; border-radius: 12px; box-shadow: 0 2px 6px #000; }');
   }
+  await fs.copyFile(path.join(project, 'public/booru.css'), path.join(out, 'booru.css'));
   await writeEndfieldAssets(project, out);
   const compatFlat = await fs.readFile(path.join(out, 'endfield/compat.css'), 'utf8');
   const compatColors = await fs.readFile(path.join(out, 'endfield/compat-colors.css'), 'utf8');
@@ -57,6 +58,7 @@ test('built head sets valid palette and skin before paint, and compat-colors kee
   assert.doesNotMatch(compatColors, /border-radius:\s*0/);
   assert.doesNotMatch(compatColors, /box-shadow:\s*none/);
   assert.match(compatColors, /var\(--ef-ink\)/);
+  assert.doesNotMatch(compatColors, /--booru-[\w-]+\s*:/, 'gallery colors already follow the selected palette');
   const html = endfieldHead();
   assert.ok(html.endsWith('<script src="/endfield/boot.js"></script>'));
   assert.ok(html.includes('<link rel="stylesheet" href="/endfield/tokens.css">'));
