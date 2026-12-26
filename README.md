@@ -25,13 +25,25 @@
 
 ## 安装
 
-此源码包对应 **0.7.10-endfield.14**，versionCode **46**。适用于 Android 7.0 及以上的 ARM 手机。
-安装包名为 `NAI-Pocket-Endfield-0.7.10-endfield.14.apk`。GitHub Releases 提供已公开的版本。
+此源码包对应 **0.7.10-endfield.15**，versionCode **47**。适用于 Android 7.0 及以上的 ARM 手机。
+安装包名为 `NAI-Pocket-Endfield-0.7.10-endfield.15.apk`。GitHub Releases 提供已公开的版本。
 
 - 已装此前 Endfield 独立版：直接覆盖安装，**不要先卸载**；包名和签名沿用。
 - 已装作者原版：可以并存，独立版使用自己的数据目录；不会自动迁移原版账号或图库。
-- 当前独立包统一使用 Endfield 主题；原作者界面保留在普通构建中。
+- 独立版默认使用 Endfield 工业切角，可在「设置 → 显示」切换界面风格和颜色主题。普通构建保留原作者界面。
 - 独立版关闭原项目的自动更新检查，请在本仓库查看新版本。
+
+## .15 界面风格和滑动多选
+
+**在「设置 → 显示 → 界面风格」点选卡片**，立即换风格。五套风格都能搭配原有四套配色。下图使用相同的提示词和深色蓝紫配色，点击可放大。
+
+| Endfield 工业切角 | Atelier 柔润工作室 | Prism 磨砂玻璃 | Aurora 霓彩柔光 | Folio 画册纸感 |
+| --- | --- | --- | --- | --- |
+| ![Endfield](docs/endfield/skins/style-endfield.png) | ![Atelier](docs/endfield/skins/style-atelier.png) | ![Prism](docs/endfield/skins/style-prism.png) | ![Aurora](docs/endfield/skins/style-aurora.png) | ![Folio](docs/endfield/skins/style-folio.png) |
+
+**横滑选取标签**，从一个未选中的标签滑到同一列表中的另一项，松手进入多选。想取消几项，就在多选模式下从选中的标签往回扫。普通模式下横滑已选标签仍然调节权重。
+
+[查看 .15 更新说明](RELEASE-0.7.10-endfield.15.md) · [换肤和滑选图解](docs/endfield/FEATURES.md#15-换肤与滑选)
 
 ## .11 至 .14 更新
 

@@ -1,6 +1,6 @@
 # 编辑器架构与换肤交接
 
-基线为独立仓库 `endfield-release` 的 `fbf0a0a`，对应 `0.7.10-endfield.14`。本次整理集中在标签编辑和外观切换，未变更数据库、工作区格式、账号、生成协议、包名或版本。
+基线为独立仓库 `endfield-release` 的 `fbf0a0a`，对应 `0.7.10-endfield.14`。本次整理集中在标签编辑和外观切换，独立版发布编号升至 `.15`。数据库结构、工作区格式、账号、生成协议和包名沿用 `.14`。
 
 ## 审查结论
 
@@ -33,7 +33,7 @@
 
 - 先改 [tokens.css](../../public/endfield/tokens.css) 或增加独立的样式组。要改变标签结构时，从 `createTagSelectionView` 和 `chipRef` 入手。配色和样式组是独立维度，无需复制核心编辑器。
 - 保留 `#editorTab`、`#tagMultiSelectButton`、`#tagBatchActions`、`#tagSelectionDock`。同一列表的卡片是直接兄弟节点，保留 `.tag-card.tag-chip[data-tag-id]`、`.tag-copy[data-action="select"]` 和独立的 `.drag-handle`。身份属性为 `data-group`、`data-uc-chip`，或 `data-character-id` 与 `data-character-kind`。
-- 按钮沿用 `data-tag-batch` 和 `data-dock` 动作名。选中态同步 `.selected` 和 `aria-pressed`。滑动期间可用 `#editorTab[data-tag-sweep="add"]` 或 `[data-tag-sweep="remove"]` 做反馈。避免在手指按住时改变卡片宽高和间距，否则会改变命中位置。
+- 按钮沿用 `data-tag-batch` 和 `data-dock` 动作名。选中态同步 `.selected` 和 `aria-pressed`。滑动期间可用 `#editorTab[data-tag-sweep="add"]` 或 `[data-tag-sweep="remove"]` 配合 `.tag-chip[data-sweep-preview]` 只标出本次操作改变的标签。避免在手指按住时改变卡片宽高和间距，否则会改变命中位置。
 - 标签文字区域保留 `touch-action: pan-y pinch-zoom`，避免把整个编辑区设成 `touch-action: none`。保持点击、键盘、减少动态效果和窄屏操作路径。
 - 其他页面仍有直接查询固定 DOM、表单值和内联事件的代码。若下一套 UI 要改变页面层级，建议按页面提取视图适配器，逐个验证导航、返回键、弹窗、焦点和工作区恢复。仅注册皮肤样式不会自动替换导航结构。
 
@@ -45,11 +45,13 @@
 npm test
 npm run test:creation-stage2
 npm --prefix app run build
+npm --prefix app run build:experience
 npm --prefix app run test:tag-swipe
+npm --prefix app run test:skins
 npm --prefix app run test:experience
 node app/tests/offline-integration.mjs --experience --creation-stage2-checks
 ```
 
 本轮上述检查均已通过。专项检查包括 8 项单元测试、原有批量操作回归和触摸与鼠标滑选。跨分区用例从全局负面和角色正面各选 3 项，批量移到「其他」，再一步撤销并核对来源内容。界面测试覆盖 360、390、430 和 1280 像素宽度及四套配色。
 
-专项测试使用隔离 SQLite、模拟本机桥、浏览器触摸和鼠标输入。真机还需确认系统返回手势、WebView 长按拖动和连续滑选，尤其是屏幕边缘与软键盘打开时。
+浏览器专项测试使用隔离 SQLite、模拟本机桥、触摸和鼠标输入。另在 Android 16 模拟器上完成了 `.14` 覆盖升级至 `.15`、冷启动、滑选和取消选取、浅色状态栏、ZIP 外观恢复验证。实体手机仍需留意系统返回手势、屏幕边缘的长按拖动和软键盘展开后的操作。

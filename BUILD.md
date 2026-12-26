@@ -7,7 +7,7 @@
 - Run `npm ci` inside `app`, then `npm run android`.
 - Generated web assets, Gradle caches, APKs, SDK paths and signing files are ignored by Git.
 
-For **NAI Pocket Endfield 0.7.10-endfield.14** (versionCode 46, application ID
+For **NAI Pocket Endfield 0.7.10-endfield.15** (versionCode 47, application ID
 `app.naipocket.local.experience`), run `npm run android:experience` inside `app`
 after installing dependencies. See [EXPERIENCE.md](EXPERIENCE.md) for installation
 and signing details. The standard Android build targets `app.naipocket.local`
@@ -64,6 +64,24 @@ npm audit
 Set `PLAYWRIGHT_MODULE` to an installed Playwright `index.mjs`, and optionally `CHROME_PATH` to the browser executable. From `app`, run `npm run build`, then `npm run test:offline`.
 
 The check creates temporary SQLite and files and uses synthetic PNGs and Tokens. It validates UI Token entry and commit rollback, official/RBQ routing, vault reload after page reload, explicit Vibe encoding accounts/consent/cache, queued-account protection, uploads, gallery, Canvas clean export and token-free backups. Artist checks cover browsing, search, local favorites/notes across reload, Prompt insertion, on-demand NAX image rendering and backup restoration through the file-import UI. The native bridge and upstream HTTP are simulated; no live image-generation request is made.
+
+### Endfield release checks
+
+Run these from the repository root with the same Playwright setup. Use JDK 21 for the Android parser check. The experience build is last so that the APK includes the independent edition.
+
+```sh
+npm run test:creation-stage2
+node --test tests/endfield-theme.test.mjs tests/tag-gesture.test.mjs tests/tag-selection.test.mjs
+node app/tests/android-schema-compat.test.mjs --native-parser
+npm --prefix app run test:queue
+npm --prefix app run build:experience
+npm --prefix app run test:tag-swipe
+npm --prefix app run test:skins
+npm --prefix app run test:experience
+node app/tests/offline-integration.mjs --experience --creation-stage2-checks
+```
+
+Before distributing an update, compare the signed APK's package ID, signing certificate, permissions and version code with the previous release. Install the previous APK on a disposable device, save a test prompt, folder and model filter, then upgrade in place. Check the restored state on cold start and select only the interface preferences when restoring the ZIP. Relaunch and confirm the appearance changes without losing the prompt or gallery filters.
 
 ## Interactive browser review
 

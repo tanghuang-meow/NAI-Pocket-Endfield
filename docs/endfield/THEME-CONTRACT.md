@@ -12,6 +12,10 @@
 
 [appearance.js](../../public/endfield/appearance.js) 统一维护配色与皮肤的名称、标识和明暗模式。构建时 [boot.js](../../public/endfield/boot.js) 会打包成同步脚本，在页面内容显示前设好根节点属性。设置面板和系统明暗变化也调用同一套解析逻辑。遇到无法读取的偏好或无效值，配色跟随系统、皮肤回到首组 `endfield`。更改样式不会覆盖已保存的配色；两项偏好均受 [portable-backup.js](../../service/portable-backup.js) 白名单保护。
 
+## Android 系统栏
+
+Capacitor 的 `SystemBars.setStyle` 设置图标明暗后会重设窗口背景。先等待图标样式完成，再由 `PocketNative.setAppearance` 绘制 `--ef-paper`。快速切换时仅使用最新一次选择。Android 显示配置变化后，原生插件在系统栏回调结束时重新应用当前背景，普通构建没有设置独立版颜色时保持默认行为。
+
 ## 设计变量
 
 [tokens.css](../../public/endfield/tokens.css) 对所有独立版样式组生效。跨界面共用组件可继续使用 `--bg`、`--panel`、`--text`、`--line` 等基础变量。独立版组件按用途选用下列变量。
