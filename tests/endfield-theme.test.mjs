@@ -60,14 +60,19 @@ test('built head sets valid palette and skin before paint, and compat-colors kee
   const html = endfieldHead();
   assert.ok(html.endsWith('<script src="/endfield/boot.js"></script>'));
   assert.ok(html.includes('<link rel="stylesheet" href="/endfield/tokens.css">'));
-  for (const [, file] of html.matchAll(/href="\/endfield\/([^"]+)"/g)) await fs.access(path.join(out, 'endfield', file));
-  const styles = [...html.matchAll(/data-ef-skin-style="([^"]+)"/g)].map(([, efSkinStyle]) => ({ dataset: { efSkinStyle } }));
+  const files = [...html.matchAll(/href="\/endfield\/([^"]+)"/g)].map(([, file]) => file);
+  assert.equal(new Set(files).size, files.length, 'each stylesheet is linked once');
+  assert.deepEqual(files.slice(-2), ['motion.css', 'shared.css']);
+  for (const file of files) await fs.access(path.join(out, 'endfield', file));
+  const styles = [...html.matchAll(/href="\/endfield\/([^"]+)" data-ef-skin-style="([^"]+)"/g)]
+    .map(([, file, efSkinStyle]) => ({ file, dataset: { efSkinStyle } }));
   const boot = new vm.Script(await fs.readFile(path.join(out, 'endfield/boot.js'), 'utf8'));
   for (const [storedPalette, storedSkin, expectedSkin] of [
     ['rose-night', 'prism', 'prism'],
     ['blue-coral', 'aurora', 'aurora'],
     ['light', 'atelier', 'atelier'],
     ['dark', 'folio', 'folio'],
+    ['light', 'atelier prism aurora folio', 'endfield'],
     ['bad', 'invalid-skin', 'endfield'],
     [null, null, 'endfield']
   ]) {
@@ -83,6 +88,8 @@ test('built head sets valid palette and skin before paint, and compat-colors kee
       matchMedia: () => ({ matches: true })
     });
     assert.equal(documentElement.dataset.efSkin, expectedSkin);
+    assert.deepEqual(styles.filter(s => s.media === 'all').map(s => s.file),
+      registeredSkins.find(s => s.id === expectedSkin).sheets, 'skin CSS order matches the declared cascade');
     assert.equal(documentElement.dataset.efPalette, !storedPalette || storedPalette === 'bad' ? 'system' : storedPalette);
     assert.equal(documentElement.dataset.theme, ['blue-coral', 'light'].includes(storedPalette) ? 'light' : 'dark');
   }

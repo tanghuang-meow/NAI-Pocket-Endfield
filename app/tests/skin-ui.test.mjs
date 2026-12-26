@@ -95,7 +95,7 @@ export async function runSkinChecks({ page, temporary }) {
       // Only the selected skin's stylesheets are active.
       const mediaState = await page.evaluate(active =>
         [...document.querySelectorAll('link[data-ef-skin-style]')].every(
-          link => link.media === (link.dataset.efSkinStyle === active ? 'all' : 'not all')
+          link => link.media === (link.dataset.efSkinStyle.split(' ').includes(active) ? 'all' : 'not all')
         ), skin);
       assert.equal(mediaState, true, `${skin} exclusively activates its own stylesheet group`);
 

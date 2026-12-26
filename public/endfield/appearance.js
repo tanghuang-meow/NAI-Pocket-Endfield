@@ -33,14 +33,22 @@ export function applyPalette(root, requested, systemDark) {
   return { id: palette.id, dark };
 }
 
+// A stylesheet can be shared by several skins, using space-separated IDs.
+export function skinSheets(doc) {
+  return Array.from(doc.querySelectorAll('link[data-ef-skin-style]'), link =>
+    ({ link, ids: link.dataset.efSkinStyle.split(' ') }));
+}
+
 // Only switch sheets registered by the build. The shared palette and base
 // editor CSS stay active, and a preference cannot load an arbitrary URL.
 export function applySkin(doc, requested) {
-  const sheets = [...doc.querySelectorAll('link[data-ef-skin-style]')];
-  const id = sheets.some(link => link.dataset.efSkinStyle === requested)
-    ? requested : sheets[0]?.dataset.efSkinStyle;
+  const sheets = skinSheets(doc);
+  const id = sheets.some(({ ids }) => ids.includes(requested)) ? requested : sheets[0]?.ids[0];
   if (!id) return;
-  for (const link of sheets) link.media = link.dataset.efSkinStyle === id ? 'all' : 'not all';
+  for (const { link, ids } of sheets) {
+    const media = ids.includes(id) ? 'all' : 'not all';
+    if (link.media !== media) link.media = media;
+  }
   doc.documentElement.dataset.efSkin = id;
   return id;
 }

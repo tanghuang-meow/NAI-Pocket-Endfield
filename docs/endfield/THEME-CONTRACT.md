@@ -30,7 +30,7 @@
 
 1. 将样式文件放入 `public/endfield/`。在 [endfield-assets.mjs](../../app/scripts/endfield-assets.mjs) 的 `skins` 中按加载顺序登记本地文件名。首组 `endfield` 作为默认值。构建器只给独立版添加这些样式和首屏脚本。
 2. `endfield` 沿用 `compat.css`（同时映射旧版颜色并清除圆角与阴影）；其余现代风格（`atelier`、`prism`、`aurora`、`folio`）加载 `compat-colors.css`（仅映射旧版固定颜色到设计变量，保留圆角、阴影与磨砂能力）+ 共享结构层 `skin-base.css` + 独立风格文件 `skin-<id>.css`。不要直接修改生成目录 `app/www`。
-3. 在视图模块中导入 `applySkin`，用 `applySkin(document, id)` 启用登记的样式组。它按 `data-ef-skin-style` 切换整组样式表的媒体条件，未知标识回到首组。公共样式和配色始终保留。
+3. 在视图模块中调用 `applySkin(document, id)` 启用登记的样式组。构建器为同一文件只生成一个链接，`data-ef-skin-style` 用空格分隔共享它的风格标识。按首次登记的顺序加载，未知标识回到首组。共用的 `motion.css` 和 `shared.css` 放在各组样式之后，切换时保持启用。
 4. 若还需要改变导航结构、文案或交互动效，请在 [ui.js](../../public/endfield/ui.js) 的视图安装入口处理。切换样式表本身只改变 CSS。新增动效前应调用 `installEndfieldMotion()` 返回的清理函数，保留减少动态效果、键盘焦点、对话框关闭和安全区行为。
 5. 若新增配色或皮肤，需同步更新 `appearance.js`、`service/portable-backup.js`、`app/src/portable-backup.js` 与对应测试。
 

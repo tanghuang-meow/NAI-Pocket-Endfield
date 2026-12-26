@@ -1,5 +1,5 @@
 import { installEndfieldMotion } from './motion.js';
-import { PALETTES, PALETTE_KEY, SKINS, SKIN_KEY, applyPalette, applySkin, readPalette, readSkin } from './appearance.js';
+import { PALETTES, PALETTE_KEY, SKINS, SKIN_KEY, applyPalette, applySkin, readPalette, readSkin, skinSheets } from './appearance.js';
 
 export function installEndfieldUi({ systemBars, appearance } = {}) {
   const root = document.documentElement;
@@ -29,7 +29,7 @@ export function installEndfieldUi({ systemBars, appearance } = {}) {
   media.addEventListener('change', applyTheme); applyTheme();
   const skinSelect = section.querySelector('#appearanceSkin');
   const skinPicker = section.querySelector('.ef-skin-picker');
-  const registeredSkins = new Set([...document.querySelectorAll('link[data-ef-skin-style]')].map(link => link.dataset.efSkinStyle));
+  const registeredSkins = new Set(skinSheets(document).flatMap(sheet => sheet.ids));
   const availableSkins = SKINS.filter(item => !registeredSkins.size || registeredSkins.has(item.id));
   const skinCards = new Map();
   for (const { id, label } of availableSkins) {

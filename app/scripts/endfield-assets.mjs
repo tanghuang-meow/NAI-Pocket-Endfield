@@ -6,18 +6,27 @@ import { build } from 'esbuild';
 // The first skin is the default. Keep full resets and generated compatibility
 // overrides in their own group so a different skin can opt out of both.
 export const skins = [
-  { id: 'endfield', sheets: ['compat.css', 'theme.css', 'motion.css'] },
-  { id: 'atelier', sheets: ['compat-colors.css', 'skin-base.css', 'skin-atelier.css', 'motion.css'] },
-  { id: 'prism', sheets: ['compat-colors.css', 'skin-base.css', 'skin-prism.css', 'motion.css'] },
-  { id: 'aurora', sheets: ['compat-colors.css', 'skin-base.css', 'skin-aurora.css', 'motion.css'] },
-  { id: 'folio', sheets: ['compat-colors.css', 'skin-base.css', 'skin-folio.css', 'motion.css'] }
+  { id: 'endfield', sheets: ['compat.css', 'theme.css'] },
+  ...['atelier', 'prism', 'aurora', 'folio'].map(id => ({
+    id, sheets: ['compat-colors.css', 'skin-base.css', `skin-${id}.css`]
+  }))
 ];
 
 export function endfieldHead() {
+  // Share the same CSSStyleSheet across skins. Switching between modern
+  // styles keeps the color mapping and layout active throughout the swap.
+  const owners = new Map();
+  for (const { id, sheets } of skins) {
+    for (const file of sheets) {
+      if (!owners.has(file)) owners.set(file, []);
+      owners.get(file).push(id);
+    }
+  }
   return [
     '<link rel="stylesheet" href="/endfield/tokens.css">',
-    ...skins.flatMap(({ id, sheets }, index) => sheets.map(file =>
-      `<link rel="stylesheet" href="/endfield/${file}" data-ef-skin-style="${id}" media="${index ? 'not all' : 'all'}">`)),
+    ...Array.from(owners, ([file, ids]) =>
+      `<link rel="stylesheet" href="/endfield/${file}" data-ef-skin-style="${ids.join(' ')}" media="${ids.includes(skins[0].id) ? 'all' : 'not all'}">`),
+    '<link rel="stylesheet" href="/endfield/motion.css">',
     '<link rel="stylesheet" href="/endfield/shared.css">',
     '<script src="/endfield/boot.js"></script>'
   ].join('\n');
