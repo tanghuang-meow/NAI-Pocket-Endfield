@@ -68,6 +68,25 @@ export async function runReferenceNavigationChecks({ page, calls }) {
   const random = page.locator('#codexRandom');
   await page.evaluate(() => { Math.random = () => 0.999; });
   await total(82);
+  // Text-only cards can be shorter than their floating quick-action menu.
+  // Every part of both choices must stay visible above the next card.
+  for (const skin of ['atelier', 'prism', 'aurora', 'folio', 'endfield']) {
+    await page.setViewportSize({ width: 430, height: 844 });
+    await page.locator('#openSettingsButton').click();
+    await page.locator('#appearanceSkin').selectOption(skin);
+    await page.locator('#closeSettingsButton').click();
+    const card = page.locator('.codex-card.text-only').first();
+    const quick = card.locator('[data-codex-quick]');
+    await quick.click();
+    const reachable = await card.locator('.codex-quick-menu button').evaluateAll(buttons => buttons.map(button => {
+      const r = button.getBoundingClientRect();
+      return [r.top + 3, r.top + r.height / 2, r.bottom - 3].every(
+        y => button.contains(document.elementFromPoint(r.x + r.width / 2, y)));
+    }));
+    assert.deepEqual(reachable, [true, true], skin + ' Codex quick actions are not clipped');
+    await quick.click();
+  }
+  await page.setViewportSize({ width: 360, height: 800 });
   await random.click();
   assert.equal(await title(), 'Rainy portrait', 'the whole book includes entries in other categories');
   await backToList();

@@ -1,0 +1,21 @@
+/* Codex computes columns from actual card heights. Its quick menu can extend
+   past a short card, so it must not get paint or size containment. */
+.gallery-card, .gallery-trash-card, .artist-library-card, .queue-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
+}
+dialog, .settings-dialog-body, .trash-image-stage, .module-nav {
+  overscroll-behavior: contain;
+}
+.codex-card.quick-open { z-index: 3; }
+.codex-card.quick-open .codex-quick {
+  background: var(--ef-accent);
+  color: var(--ef-on-accent);
+}
+.codex-card .codex-quick-menu { background: var(--ef-surface); border: 1px solid var(--ef-line); }
+.codex-card .codex-quick-menu button {
+  min-height: 40px;
+  padding-inline: 10px;
+  color: var(--ef-ink);
+  white-space: nowrap;
+}

@@ -18,6 +18,7 @@ export function endfieldHead() {
     '<link rel="stylesheet" href="/endfield/tokens.css">',
     ...skins.flatMap(({ id, sheets }, index) => sheets.map(file =>
       `<link rel="stylesheet" href="/endfield/${file}" data-ef-skin-style="${id}" media="${index ? 'not all' : 'all'}">`)),
+    '<link rel="stylesheet" href="/endfield/shared.css">',
     '<script src="/endfield/boot.js"></script>'
   ].join('\n');
 }

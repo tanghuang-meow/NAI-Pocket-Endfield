@@ -90,14 +90,7 @@ h1, h2, h3, strong { color: inherit; }
 .ef-skin-thumb[data-skin-thumb="folio"] i:first-child { border-radius: 1px; height: 2px; background: var(--ef-ink); }
 .ef-skin-thumb[data-skin-thumb="folio"] i:last-child { border-radius: 1px; height: 6px; background: var(--ef-style); }
 
-/* Long-list render skipping & scroll containment for silky WebView scrolling */
-.gallery-card, .gallery-trash-card, .artist-library-card, .codex-card, .queue-item {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 220px;
-}
-dialog, .settings-dialog-body, .trash-image-stage, .workspace-nav.tabs, .module-nav {
-  overscroll-behavior: contain;
-}
+.workspace-nav.tabs { overscroll-behavior: contain; }
 body:not(.tag-layout-legacy) #tagGroups { display: grid; gap: 10px; }
 
 .workspace-eyebrow, .ef-nav-label, .ef-more-grid small {
