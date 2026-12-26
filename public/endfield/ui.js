@@ -51,6 +51,7 @@ export function installEndfieldUi({ systemBars, appearance } = {}) {
     for (const [cardId, card] of skinCards) {
       const active = cardId === id;
       card.setAttribute('aria-checked', String(active));
+      card.tabIndex = active ? 0 : -1;
       card.classList.toggle('active', active);
     }
   }
@@ -147,8 +148,25 @@ export function installEndfieldUi({ systemBars, appearance } = {}) {
   }
   skinSelect.addEventListener('change', () => selectSkin(skinSelect.value));
   for (const [id, card] of skinCards) card.addEventListener('click', () => selectSkin(id));
+  skinPicker.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const index = availableSkins.findIndex(skin => skin.id === event.target.dataset.skinOption);
+    if (index < 0) return;
+    const count = availableSkins.length;
+    let next;
+    switch (event.key) {
+      case 'ArrowRight': case 'ArrowDown': next = (index + 1) % count; break;
+      case 'ArrowLeft': case 'ArrowUp': next = (index + count - 1) % count; break;
+      case 'Home': next = 0; break;
+      case 'End': next = count - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    const { id } = availableSkins[next];
+    selectSkin(id);
+    skinCards.get(id).focus();
+  });
   document.querySelector('#nativeAlpha')?.closest('label')?.setAttribute('title', '原生透明仅支持 V5；选择 V5 后可开启。');
   document.title = 'NAI Pocket Endfield';
-  syncSkinBrand(root.dataset.efSkin ?? initialSkin);
   installEndfieldMotion();
 }

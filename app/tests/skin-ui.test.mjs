@@ -81,7 +81,14 @@ export async function runSkinChecks({ page, temporary }) {
   assert.equal(await page.locator('.ef-skin-card[data-skin-option="aurora"]').getAttribute('aria-checked'), 'true');
   await page.locator('#appearanceTheme').selectOption('dark');
   await page.screenshot({ path: path.join(temporary, 'skin-aurora-settings-mobile.png') });
-  await page.locator('.ef-skin-card[data-skin-option="endfield"]').click();
+  for (const [key, expected] of [['ArrowRight', 'folio'], ['ArrowDown', 'endfield'], ['ArrowLeft', 'folio'],
+    ['ArrowUp', 'aurora'], ['End', 'folio'], ['Home', 'endfield']]) {
+    await page.keyboard.press(key);
+    assert.equal(await page.locator('#appearanceSkin').inputValue(), expected);
+    assert.equal(await page.locator('.ef-skin-card:focus[aria-checked=true]').getAttribute('data-skin-option'), expected);
+    assert.equal(await page.locator('.ef-skin-card[tabindex="0"]').count(), 1);
+    assert.equal(await page.locator('html').getAttribute('data-ef-palette'), 'dark');
+  }
   await page.locator('#closeSettingsButton').click();
 
   // Check every new skin across all 4 official palettes, viewports, contrast & option indicators.
@@ -173,6 +180,27 @@ export async function runSkinChecks({ page, temporary }) {
   });
   for (const skin of ['endfield', 'atelier', 'folio', 'aurora', 'prism']) {
     await selectAppearance(skin, 'dark');
+    for (const [width, height] of [[320, 640], [360, 740], [430, 880], [720, 440], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      const unavailable = await page.evaluate(async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const targets = ['#openSettingsButton', '#tagMultiSelectButton', '#floatingGenerateButton',
+          '.workspace-nav [data-tab="queue"]', '#mobileMoreButton'];
+        return targets.filter(selector => {
+          const el = document.querySelector(selector);
+          const r = el.getBoundingClientRect();
+          return r.width < 32 || r.height < 32 || r.top < 0 || r.left < 0 || r.right > innerWidth + 1 ||
+            r.bottom > innerHeight + 1 || !el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        });
+      });
+      assert.deepEqual(unavailable, [], `${skin} ${width}x${height} controls stay visible and tappable`);
+    }
+    // Align the same editor sections for side-by-side visual review.
+    await page.locator('#tagGroups').evaluate(el => {
+      const start = document.querySelector('#editorCommandBar').getBoundingClientRect().bottom + 10;
+      window.scrollBy({ top: el.getBoundingClientRect().top - start, behavior: 'instant' });
+    });
+    await page.screenshot({ path: path.join(temporary, `style-${skin}.png`) });
     const chips = page.locator('#editorTab .tag-chip[data-group="scene"]');
     await chips.first().evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
     const points = await chips.locator('.tag-copy').evaluateAll(buttons => buttons.slice(0, 3).map(button => {
