@@ -8,8 +8,21 @@ export const PALETTES = [
   { id: 'rose-night', label: '深色 · 玫红', mode: 'dark' }
 ];
 
+export const SKIN_KEY = 'nai-pocket-skin';
+export const SKINS = [
+  { id: 'endfield', label: 'Endfield · 工业切角', brand: 'ENDFIELD', crumb: '// NAI POCKET' },
+  { id: 'atelier', label: 'Atelier · 柔润工作室', brand: 'ATELIER', crumb: 'NAI Pocket Studio' },
+  { id: 'prism', label: 'Prism · 磨砂玻璃', brand: 'PRISM GLASS', crumb: 'PRISM WORKSPACE' },
+  { id: 'aurora', label: 'Aurora · 霓彩柔光', brand: 'AURORA SOFT', crumb: '✦ AURORA PALETTE' },
+  { id: 'folio', label: 'Folio · 画册纸感', brand: 'FOLIO EDITION', crumb: 'ARCHIVE · NAI POCKET' }
+];
+
 export function readPalette() {
   try { return localStorage.getItem(PALETTE_KEY); } catch { return null; }
+}
+
+export function readSkin() {
+  try { return localStorage.getItem(SKIN_KEY); } catch { return null; }
 }
 
 export function applyPalette(root, requested, systemDark) {

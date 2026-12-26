@@ -10,6 +10,7 @@ export const BACKUP_SECTIONS=Object.freeze({
 });
 const EXPLICIT_PREFS={
   'nai-pocket-theme':['system','light','dark','blue-coral','rose-night'],
+  'nai-pocket-skin':['endfield','atelier','prism','aurora','folio'],
   'nai-pocket-show-translations':['0','1'],'nai-pocket-dense-tags':['0','1'],'nai-pocket-focus-mode':['0','1'],
   'nai-pocket-restore-merge':['append','replace']
 };

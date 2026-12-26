@@ -1,6 +1,6 @@
 # Endfield 视图与主题接入
 
-独立版沿用现有四套配色。更换整套界面时，可以单独替换组件样式，无需调整提示词、图库、生成队列或本地数据库。当前设置页仍只提供配色选择。
+独立版沿用现有四套配色，并提供五套独立组件样式组（`endfield`、`atelier`、`prism`、`aurora`、`folio`）。更换整套界面时，可以单独替换组件样式，无需调整提示词、图库、生成队列或本地数据库。设置页「显示」区块同时提供「颜色主题」与「界面风格」选择。
 
 ## 三个根节点属性
 
@@ -8,9 +8,9 @@
 | --- | --- | --- |
 | `data-ef-palette` | 用户选择的配色，沿用 `nai-pocket-theme` | `system`、`light`、`dark`、`blue-coral`、`rose-night` |
 | `data-theme` | 当前实际明暗模式，供 CSS 和 Android 系统栏使用 | `light`、`dark` |
-| `data-ef-skin` | 组件样式组，独立于配色 | `endfield` |
+| `data-ef-skin` | 组件样式组，独立于配色，保存于 `nai-pocket-skin` | `endfield`、`atelier`、`prism`、`aurora`、`folio` |
 
-[appearance.js](../../public/endfield/appearance.js) 统一维护配色名称、标识和明暗模式。构建时 [boot.js](../../public/endfield/boot.js) 会打包成同步脚本，在页面内容显示前设好根节点属性。设置面板和系统明暗变化也调用同一套解析逻辑。遇到无法读取的偏好或无效值，首屏跟随系统。更改样式不会覆盖已保存的配色。
+[appearance.js](../../public/endfield/appearance.js) 统一维护配色与皮肤的名称、标识和明暗模式。构建时 [boot.js](../../public/endfield/boot.js) 会打包成同步脚本，在页面内容显示前设好根节点属性。设置面板和系统明暗变化也调用同一套解析逻辑。遇到无法读取的偏好或无效值，配色跟随系统、皮肤回到首组 `endfield`。更改样式不会覆盖已保存的配色；两项偏好均受 [portable-backup.js](../../service/portable-backup.js) 白名单保护。
 
 ## 设计变量
 
@@ -28,11 +28,11 @@
 
 ## 接入另一套样式
 
-1. 将样式文件放入 `public/endfield/`。在 [endfield-assets.mjs](../../app/scripts/endfield-assets.mjs) 的 `skins` 中按加载顺序登记本地文件名。首组作为默认值。构建器只给独立版添加这些样式和首屏脚本。
-2. 可选择沿用生成的 `compat.css`。它会把旧版控件的固定颜色映射到设计变量，同时清除部分圆角和阴影。若另一套界面需要自行设计圆角、阴影和动效，可整组替换，避免与 Endfield 的全局重置规则竞争。不要直接修改生成目录 `app/www`。
-3. 在视图模块中导入 `applySkin`，用 `applySkin(document, id)` 启用登记的样式组。它按 `data-ef-skin-style` 切换整组样式表的媒体条件，未知标识回到首组。公共样式和配色始终保留。目前没有新增样式偏好或备份字段。
+1. 将样式文件放入 `public/endfield/`。在 [endfield-assets.mjs](../../app/scripts/endfield-assets.mjs) 的 `skins` 中按加载顺序登记本地文件名。首组 `endfield` 作为默认值。构建器只给独立版添加这些样式和首屏脚本。
+2. `endfield` 沿用 `compat.css`（同时映射旧版颜色并清除圆角与阴影）；其余现代风格（`atelier`、`prism`、`aurora`、`folio`）加载 `compat-colors.css`（仅映射旧版固定颜色到设计变量，保留圆角、阴影与磨砂能力）+ 共享结构层 `skin-base.css` + 独立风格文件 `skin-<id>.css`。不要直接修改生成目录 `app/www`。
+3. 在视图模块中导入 `applySkin`，用 `applySkin(document, id)` 启用登记的样式组。它按 `data-ef-skin-style` 切换整组样式表的媒体条件，未知标识回到首组。公共样式和配色始终保留。
 4. 若还需要改变导航结构、文案或交互动效，请在 [ui.js](../../public/endfield/ui.js) 的视图安装入口处理。切换样式表本身只改变 CSS。新增动效前应调用 `installEndfieldMotion()` 返回的清理函数，保留减少动态效果、键盘焦点、对话框关闭和安全区行为。
-5. 若新增配色，需同步更新 `PALETTES`、`tokens.css`、`service/portable-backup.js` 的偏好白名单和对应测试。只更换组件外观无需修改备份逻辑。
+5. 若新增配色或皮肤，需同步更新 `appearance.js`、`service/portable-backup.js`、`app/src/portable-backup.js` 与对应测试。
 
 ## 验证
 
@@ -41,6 +41,7 @@
 ```sh
 node --test tests/endfield-theme.test.mjs
 npm --prefix app run build:experience
+npm --prefix app run test:skins
 node app/tests/offline-integration.mjs --experience --usability-checks
 node app/tests/offline-integration.mjs --experience --experience-checks
 ```

@@ -1,17 +1,17 @@
 import { installEndfieldMotion } from './motion.js';
-import { PALETTES, PALETTE_KEY, applyPalette, readPalette } from './appearance.js';
+import { PALETTES, PALETTE_KEY, SKINS, SKIN_KEY, applyPalette, applySkin, readPalette, readSkin } from './appearance.js';
 
 export function installEndfieldUi({ systemBars, appearance } = {}) {
   const root = document.documentElement;
   const media = matchMedia('(prefers-color-scheme: dark)');
   const section = document.createElement('section');
   section.className = 'settings-dialog-section';
-  section.innerHTML = '<div class="settings-section-heading"><span class="workspace-eyebrow">// APPEARANCE</span><h2>显示</h2></div><label>颜色主题<select id="appearanceTheme"></select></label><div class="ef-palette-preview" aria-hidden="true"><i></i><i></i><i></i></div><p class="hint">Endfield 独立版 / 原项目：MayRain-Meow 的 NAI Pocket。与作者原版分别保存数据。</p>';
+  section.innerHTML = '<div class="settings-section-heading"><span class="workspace-eyebrow">// APPEARANCE</span><h2>显示</h2></div><label>颜色主题<select id="appearanceTheme"></select></label><div class="ef-palette-preview" aria-hidden="true"><i></i><i></i><i></i></div><label>界面风格<select id="appearanceSkin"></select></label><p class="hint">Endfield 独立版 / 原项目：MayRain-Meow 的 NAI Pocket。与作者原版分别保存数据。</p>';
   document.querySelector('.settings-dialog-body')?.prepend(section);
   // Keep batch saving discoverable without requiring the overflow menu.
   const batchSelect = document.getElementById('gallerySelectToggle');
   if (batchSelect) document.querySelector('.gallery-title-actions')?.prepend(batchSelect);
-  const select = section.querySelector('select');
+  const select = section.querySelector('#appearanceTheme');
   for (const { id, label } of PALETTES) select.add(new Option(label, id));
   select.value = root.dataset.efPalette ?? readPalette();
   function applyTheme() {
@@ -27,6 +27,18 @@ export function installEndfieldUi({ systemBars, appearance } = {}) {
     try { localStorage.setItem(PALETTE_KEY, select.value); } catch {}
   });
   media.addEventListener('change', applyTheme); applyTheme();
+  const skinSelect = section.querySelector('#appearanceSkin');
+  const registeredSkins = new Set([...document.querySelectorAll('link[data-ef-skin-style]')].map(link => link.dataset.efSkinStyle));
+  const availableSkins = SKINS.filter(item => !registeredSkins.size || registeredSkins.has(item.id));
+  for (const { id, label } of availableSkins) skinSelect.add(new Option(label, id));
+  function syncSkinBrand(id) {
+    const meta = SKINS.find(item => item.id === id) ?? SKINS[0];
+    const brand = document.querySelector('.workspace-brand-copy small'); if (brand) brand.textContent = meta.brand;
+    const crumb = document.querySelector('.workspace-crumb > span'); if (crumb) crumb.textContent = meta.crumb;
+  }
+  const initialSkin = applySkin(document, root.dataset.efSkin ?? readSkin()) ?? availableSkins[0]?.id;
+  if (initialSkin) skinSelect.value = initialSkin;
+  syncSkinBrand(initialSkin);
   const labels = { editor: 'EDIT', artists: 'ARTISTS', gallery: 'GALLERY', queue: 'QUEUE', reverse: 'REVERSE', codex: 'CODEX', storm: 'STORM', scheme: 'SCHEMES' };
   const nav = document.querySelector('.workspace-nav-list');
   // Keep DOM/keyboard order consistent with the more frequently used Codex.
@@ -40,7 +52,7 @@ export function installEndfieldUi({ systemBars, appearance } = {}) {
   }
   const more = document.createElement('button');
   more.id = 'mobileMoreButton'; more.type = 'button'; more.className = 'tab ef-more-button';
-  more.innerHTML = '<small class="ef-nav-label">MORE</small><span>更多</span>';
+  more.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="19" cy="12" r="1.6"></circle></svg><small class="ef-nav-label">MORE</small><span>更多</span>';
   more.setAttribute('aria-haspopup', 'dialog'); more.setAttribute('aria-expanded', 'false');
   nav.append(more);
   const dialog = document.createElement('dialog'); dialog.id = 'mobileMoreDialog'; dialog.className = 'ef-more-dialog';
@@ -92,9 +104,16 @@ export function installEndfieldUi({ systemBars, appearance } = {}) {
   }
   const resize = new ResizeObserver(measure); resize.observe(nav.parentElement); if (dock) resize.observe(dock); if (stormDock) resize.observe(stormDock);
   window.addEventListener('resize', measure); window.visualViewport?.addEventListener('resize', measure); measure();
+  skinSelect.addEventListener('change', () => {
+    const applied = applySkin(document, skinSelect.value);
+    if (!applied) return;
+    skinSelect.value = applied;
+    syncSkinBrand(applied);
+    try { localStorage.setItem(SKIN_KEY, applied); } catch {}
+    requestAnimationFrame(measure);
+  });
   document.querySelector('#nativeAlpha')?.closest('label')?.setAttribute('title', '原生透明仅支持 V5；选择 V5 后可开启。');
   document.title = 'NAI Pocket Endfield';
-  const brand = document.querySelector('.workspace-brand-copy small'); if (brand) brand.textContent = 'ENDFIELD';
-  const crumb = document.querySelector('.workspace-crumb > span'); if (crumb) crumb.textContent = '// NAI POCKET';
+  syncSkinBrand(root.dataset.efSkin ?? initialSkin);
   installEndfieldMotion();
 }

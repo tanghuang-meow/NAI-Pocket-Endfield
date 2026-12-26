@@ -20,7 +20,7 @@ export function openPortableBackup(database,media,assets) {
     preferences:{
       read(){
         const values={};
-        for(const key of ['nai-pocket-theme','nai-pocket-show-translations','nai-pocket-dense-tags','nai-pocket-focus-mode','nai-pocket-restore-merge']){
+        for(const key of ['nai-pocket-theme','nai-pocket-skin','nai-pocket-show-translations','nai-pocket-dense-tags','nai-pocket-focus-mode','nai-pocket-restore-merge']){
           try{values[key]=localStorage.getItem(key);}catch{}
         }
         return backupPreferences(values);
