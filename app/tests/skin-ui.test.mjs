@@ -166,12 +166,12 @@ export async function runSkinChecks({ page, temporary }) {
     await page.locator('#closeSettingsButton').click();
   }
 
-  // Verify real horizontal swipe-to-select & deselect works seamlessly under Aurora & Prism.
+  // Check actual touch under every skin, including preview and cancellation.
   const cdp = await page.context().newCDPSession(page);
   const touch = (type, point) => cdp.send('Input.dispatchTouchEvent', {
     type, touchPoints: point ? [{ ...point, id: 1, radiusX: 3, radiusY: 3 }] : []
   });
-  for (const skin of ['aurora', 'prism']) {
+  for (const skin of ['endfield', 'atelier', 'folio', 'aurora', 'prism']) {
     await selectAppearance(skin, 'dark');
     const chips = page.locator('#editorTab .tag-chip[data-group="scene"]');
     await chips.first().evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
@@ -186,6 +186,18 @@ export async function runSkinChecks({ page, temporary }) {
     assert.equal(await page.locator('#tagMultiSelectButton').getAttribute('aria-pressed'), 'true', `${skin} swipe enters multi-select`);
     assert.equal(await chips.locator('.tag-copy[aria-pressed="true"]').count(), 3, `${skin} swipe selects all 3 tags`);
     await page.screenshot({ path: path.join(temporary, `skin-${skin}-swipe-multi.png`) });
+    const [first, second] = await chips.locator('.tag-copy').evaluateAll(buttons => buttons.slice(0, 2).map(button => {
+      const r = button.getBoundingClientRect();
+      return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+    }));
+    await touch('touchStart', second);
+    await touch('touchMove', first);
+    assert.equal(await page.locator('[data-sweep-preview]').count(), 2, skin + ' previews only the two crossed chips');
+    assert.notEqual(await page.locator('[data-group="camera"].tag-chip').first()
+      .evaluate(el => getComputedStyle(el).outlineStyle), 'dashed', skin + ' leaves untouched chips unchanged');
+    await touch('touchCancel');
+    assert.equal(await page.locator('[data-sweep-preview]').count(), 0);
+    assert.equal(await chips.locator('.tag-copy[aria-pressed="true"]').count(), 3);
     await page.locator('#tagMultiSelectButton').click();
     assert.equal(await chips.locator('.tag-copy[aria-pressed="true"]').count(), 0, `${skin} exits multi-select cleanly`);
   }

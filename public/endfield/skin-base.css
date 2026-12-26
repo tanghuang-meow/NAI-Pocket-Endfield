@@ -234,11 +234,11 @@ body.tag-multi-select .tag-chip.selected::before {
   color: var(--ef-on-accent);
   border-color: var(--ef-ink);
 }
-#editorTab[data-tag-sweep="add"] .tag-chip.selected {
+#editorTab[data-tag-sweep="add"] .tag-chip[data-sweep-preview] {
   outline: 2px solid color-mix(in srgb, var(--chip-hue, var(--ef-accent)) 65%, transparent);
   outline-offset: -1px;
 }
-#editorTab[data-tag-sweep="remove"] .tag-chip:not(.selected) {
+#editorTab[data-tag-sweep="remove"] .tag-chip[data-sweep-preview] {
   outline: 1px dashed color-mix(in srgb, var(--ef-delete) 45%, transparent);
   outline-offset: -1px;
 }

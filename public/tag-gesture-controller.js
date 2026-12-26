@@ -23,6 +23,7 @@ export function bindTagGestures(editor, actions) {
     if (g.mode === 'weight' && g.previewed) actions.endWeight(g.ref, g.steps, commit);
     if (g.mode === 'sweep') {
       editor.removeAttribute('data-tag-sweep');
+      for (const card of g.visited.keys()) card.removeAttribute('data-sweep-preview');
       if (commit && g.card.isConnected && (g.multi || g.visited.size > 1)) {
         actions.applySelection([...g.visited.values()], !g.selected);
       } else {
@@ -33,6 +34,14 @@ export function bindTagGestures(editor, actions) {
 
   function cancel() { finish(false); }
 
+  // Highlight changes in this gesture only. Other selections and untouched
+  // rows can share the same selected class, especially while deselecting.
+  function preview(card, ref, selected) {
+    if (actions.isSelected(ref) === selected) return;
+    card.setAttribute('data-sweep-preview', '');
+    paintChipSelection(card, selected);
+  }
+
   function sweep(g, current) {
     if (!g.visited) {
       g.visited = new Map([[g.card, g.ref]]);
@@ -42,7 +51,7 @@ export function bindTagGestures(editor, actions) {
         .filter(node => node.matches('.tag-chip[data-tag-id]') && node !== g.card)
         .map(card => ({ card, rect: card.getBoundingClientRect() }))
         .filter(({ rect }) => rect.width && rect.height && rect.bottom > 0 && rect.top < innerHeight);
-      if (g.multi) paintChipSelection(g.card, !g.selected);
+      if (g.multi) preview(g.card, g.ref, !g.selected);
     }
     const hits = [];
     for (const { card, rect } of g.targets) {
@@ -50,10 +59,11 @@ export function bindTagGestures(editor, actions) {
       const hit = crossedPoint(g.last, current, rect);
       if (hit && card.contains(document.elementFromPoint(hit.x, hit.y))) hits.push(card);
     }
-    if (hits.length && !g.multi && g.visited.size === 1) paintChipSelection(g.card, true);
+    if (hits.length && !g.multi && g.visited.size === 1) preview(g.card, g.ref, true);
     for (const card of hits) {
-      g.visited.set(card, chipRef(card));
-      paintChipSelection(card, !g.selected);
+      const ref = chipRef(card);
+      g.visited.set(card, ref);
+      preview(card, ref, !g.selected);
     }
   }
 
