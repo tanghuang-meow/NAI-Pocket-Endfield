@@ -42,7 +42,17 @@ export function openPortableBackupPanel({api,toast,flush,refresh}) {
       actions.append(dup,button('恢复所选',()=>run(async()=>{
         const keys=selected(),result=await request('restore',{sections:keys,duplicates:dup.value});
         restore=null;render();
-        status.textContent=`已恢复 ${result.added} 条，跳过 ${result.skipped} 条重复或不适用记录。${result.preferencesSkipped?' 部分界面设置未能写入。':keys.includes('preferences')||result.refresh?' 请重启应用以应用全部变化。':''}`;
+        const messages=[];
+        if(keys.some(key=>key!=='preferences')){
+          messages.push(`已恢复 ${result.added} 条记录，跳过 ${result.skipped} 条重复或不适用记录。`);
+        }
+        if(keys.includes('preferences')){
+          if(result.preferencesSkipped)messages.push('部分界面偏好未能写入。');
+          else if(result.preferencesRestored)messages.push(`已恢复 ${result.preferencesRestored} 项界面偏好。`);
+          else messages.push('备份中没有可用的界面偏好。');
+        }
+        if(result.preferencesRestored||result.preferencesSkipped||result.refresh)messages.push('重启应用后生效。');
+        status.textContent=messages.join('');
         refresh?.(keys);
       },'正在恢复所选资料…'),'primary'));
     }else actions.append(button('导出所选',()=>run(async()=>{

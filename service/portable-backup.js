@@ -328,7 +328,11 @@ export function createPortableBackup({db,serial,transaction,files,archive,prefer
       throw error;
     }
     if(wanted.includes('preferences')){
-      try{preferences.write(manifest.preferences);}catch{report.preferencesSkipped=true;}
+      // Preferences live outside SQLite and are not rows in report.added.
+      try{
+        await preferences.write(manifest.preferences);
+        report.preferencesRestored=Object.keys(manifest.preferences).length;
+      }catch{report.preferencesSkipped=true;}
     }
     return report;
   }

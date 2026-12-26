@@ -100,8 +100,16 @@ export async function runCreationStage2Checks({page,db,temporary,downloadEvents,
   assert.equal(await preferences.isChecked(),false);
   await preferences.check();
   await restore.click();
-  await backup.getByText(/已恢复/).waitFor();
+  await backup.getByText(/已恢复 .*条记录.*项界面偏好/).waitFor();
   assert.equal(await page.evaluate(()=>localStorage.getItem('nai-pocket-skin')),'prism');
+  await backup.getByRole('button',{name:'打开 ZIP 备份'}).click();
+  await restore.waitFor();
+  for(const box of await backup.getByRole('checkbox').all())await box.uncheck();
+  await preferences.check();
+  await restore.click();
+  const count=Object.keys(manifest.preferences).length;
+  await backup.getByText(`已恢复 ${count} 项界面偏好。重启应用后生效。`,{exact:true}).waitFor();
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM creation_workspaces').get().n,3);
   await close(backup);
   async function checkWidths(surface,theme,name) {
     for(const width of [360,390,430]){

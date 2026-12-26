@@ -96,13 +96,27 @@ const legacy=JSON.parse(exported.manifest);
 delete legacy.preferences['nai-pocket-skin'];
 legacy.preferences['nai-pocket-theme']='light';
 exported.manifest=JSON.stringify(legacy);
-await restorePort.open();await restorePort.restore(['preferences'],'keep');
+await restorePort.open();
+const legacyReport=await restorePort.restore(['preferences'],'keep');
+assert.equal(legacyReport.added,0);
+assert.equal(legacyReport.preferencesRestored,1);
 assert.equal(restorePrefs['nai-pocket-theme'],'light');
 assert.equal(restorePrefs['nai-pocket-skin'],'aurora','a pre-skin backup never resets the current skin');
 const selective=port(other,{});
 await selective.open();await selective.restore(['gallery'],'copy');
 assert.equal(other.prepare('SELECT COUNT(*) AS n FROM images').get().n,1);
 assert.equal(other.prepare('SELECT COUNT(*) AS n FROM creation_workspaces').get().n,0);
+await exportPort.export(['preferences']);
+await restorePort.open();
+assert.equal((await restorePort.restore(['preferences'],'keep')).preferencesRestored,2);
+const readOnlyPrefs=port(target,Object.freeze({}));
+await readOnlyPrefs.open();
+const failedPrefs=await readOnlyPrefs.restore(['preferences'],'keep');
+assert.equal(failedPrefs.preferencesSkipped,true);
+assert.equal(failedPrefs.preferencesRestored,undefined);
+await port(src,{}).export(['preferences']);
+await restorePort.open();
+assert.equal((await restorePort.restore(['preferences'],'keep')).preferencesRestored,0);
 src.prepare('INSERT INTO booru_saved_tags VALUES (?,?,?,?,?)').run('saved-tag','artist','fixture_artist','示例画师',1);
 src.prepare('INSERT INTO booru_saved_posts VALUES (?,?,?,?)').run('123',from,JSON.stringify({
   id:'123',rating:'g',original:true,tags:{artist:['fixture_artist'],general:['sky'],character:[],copyright:[],meta:[]}
