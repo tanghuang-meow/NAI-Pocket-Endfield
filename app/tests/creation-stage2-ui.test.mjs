@@ -79,15 +79,29 @@ export async function runCreationStage2Checks({page,db,temporary,downloadEvents,
   await page.waitForFunction(()=>!document.querySelector('#inspectSaveClean').disabled);
   assert.deepEqual(extractStandardImageMetadata(downloadEvents.at(-1).bytes).metadata,{});
   await page.locator('#closeInspectDialog').click();
+  await page.locator('#openSettingsButton').click();
+  await page.locator('#appearanceSkin').selectOption('prism');
+  await page.locator('#closeSettingsButton').click();
   await openSchemes();await page.locator('#openPortableBackup').click();
   const backup=dialog('data-portable-backup');
   assert.equal(await backup.getByLabel('图库图片、生成参数和文件夹').isChecked(),false);
+  const preferences=backup.getByLabel('主题与界面偏好');
+  assert.equal(await preferences.isChecked(),false);
+  await preferences.check();
   await backup.getByRole('button',{name:'导出所选',exact:true}).click();
   await backup.getByText('已导出备份文件。',{exact:true}).waitFor();
-  assert.equal(JSON.parse(downloadEvents.at(-1).bytes).tables.creation_workspaces.length,3);
+  const manifest=JSON.parse(downloadEvents.at(-1).bytes);
+  assert.equal(manifest.tables.creation_workspaces.length,3);
+  assert.equal(manifest.preferences['nai-pocket-skin'],'prism');
+  await page.evaluate(()=>localStorage.setItem('nai-pocket-skin','endfield'));
   await backup.getByRole('button',{name:'打开 ZIP 备份'}).click();
-  await backup.getByRole('button',{name:'恢复所选',exact:true}).click();
+  const restore=backup.getByRole('button',{name:'恢复所选',exact:true});
+  await restore.waitFor();
+  assert.equal(await preferences.isChecked(),false);
+  await preferences.check();
+  await restore.click();
   await backup.getByText(/已恢复/).waitFor();
+  assert.equal(await page.evaluate(()=>localStorage.getItem('nai-pocket-skin')),'prism');
   await close(backup);
   async function checkWidths(surface,theme,name) {
     for(const width of [360,390,430]){
