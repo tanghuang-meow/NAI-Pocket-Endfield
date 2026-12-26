@@ -96,6 +96,20 @@ export async function runGalleryRegressionChecks({ page, db, dataRoot, media, te
   await assertOrder(expectedIds(), 'Newly completed images prepend at the top');
   await page.screenshot({ path: path.join(temporary, 'gallery-chronological-mobile.png') });
 
+  // Open and close a first-row preview, then delete it from the list. The modal must stay closed.
+  const firstTwo = (await loadedIds()).slice(0,2);
+  await page.locator(`[data-gallery-id="${firstTwo[0]}"] img`).click();
+  await page.locator('#closeDialogButton').click();
+  await page.locator(`[data-gallery-id="${firstTwo[0]}"] .gallery-delete-button`).click();
+  await page.waitForFunction(() => document.querySelector('[data-group="gallery-trash"]')?.textContent.includes('1 张'));
+  assert.equal(await page.locator('#imageDialog').evaluate(d=>d.open),false,'inline delete never reopens the dismissed preview');
+  await page.locator(`[data-gallery-id="${firstTwo[1]}"] .gallery-delete-button`).click();
+  await page.waitForFunction(() => document.querySelector('[data-group="gallery-trash"]')?.textContent.includes('2 张'));
+  assert.equal(await page.locator('[data-group="gallery-trash"]').count(),1,'continuous deletion reuses the notice');
+  assert.equal(await page.locator('#imageDialog').evaluate(d=>d.open),false);
+  await page.locator('[data-group="gallery-trash"] .toast-action').click();
+  await page.waitForFunction(ids => ids.every(id => document.querySelector(`[data-gallery-id="${id}"]`)),firstTwo);
+  assert.ok(firstTwo.every(id=>db.prepare('SELECT id FROM images WHERE id=?').get(id)),'one undo restores both deleted images');
   const trashedId = 'gallery-regression-18';
   const beforeTrash = db.prepare('SELECT created_at,original_name FROM images WHERE id=?').get(trashedId);
   const deleted = await call('/api/images/batch-delete', { ids: [trashedId] });

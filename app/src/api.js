@@ -5,20 +5,22 @@ import { NAX_V5_ARTISTS } from '../../public/artist-index-v5.js';
 import { stormCandidatesOf } from '../../public/style-rank.js';
 import { nativeFiles, localPath } from './files.js';
 import { PocketNative } from './providers.js';
+import { embeddedVibeFiles } from '../../service/vibe-metadata.js';
+import { CODEX_DISK_CACHE, DANBOORU_MEMORY_CACHE, STORAGE_CACHES } from './storage-caches.js';
 
 function previewPayload(raw, seed) {
   const state = sanitizeGenerationState(raw), media = {};
   if (state.imageWorkflow?.baseImage) media.baseImage = `[asset:${state.imageWorkflow.baseImage.id}]`;
   if (state.imageWorkflow?.maskImage) media.maskImage = `[mask:${state.imageWorkflow.maskImage.id}]`;
   if (state.referenceControl?.mode === 'precise') media.precise = state.referenceControl.precise.map(item => ({ ...item, image: `[precise:${item.image.id}]` }));
-  if (state.referenceControl?.mode === 'vibe') media.vibes = state.referenceControl.vibes.map(item => ({ ...item, image: `[encoded-vibe:${item.image.id}]` }));
+  if (state.referenceControl?.mode === 'vibe') media.vibes = state.referenceControl.vibes.map(item => ({ ...item, image: `[encoded-vibe:${item.image?.id || item.vibeKey}]` }));
   return buildPayload(state, seed ?? (state.seed || 1), media);
 }
 const failure = (status, message) => Object.assign(new Error(message), { status });
 const bounded = (value, fallback, max) => Math.max(1, Math.min(max, Number.parseInt(value, 10) || fallback));
 
 // Local /api transport for the existing UI. No server URL or credentials cross this boundary.
-export function createLocalApi({ database, settings, providers, client, assets, media, schemes, queue, references, booru }) {
+export function createLocalApi({ database, settings, providers, client, assets, media, schemes, queue, references, booru, booruLibrary, assetThumbnail, materials, workspaces, backup }) {
   const { translations, search, codex, tagger } = references;
   const { db, serial } = database;
   const providerCall = providers.call;
@@ -28,7 +30,125 @@ export function createLocalApi({ database, settings, providers, client, assets, 
     const url = new URL(request.url), pathname = url.pathname, method = request.method, query = url.searchParams;
     const body = async () => { if (Number(request.headers.get('content-length') || 0) > 8 * 1024 * 1024) throw failure(413, '请求过大。'); return request.json(); };
     const bytes = async () => { const data = Buffer.from(await request.arrayBuffer()); if (data.length > 24 * 1024 * 1024) throw failure(413, '图片最大 24 MB。'); return data; };
+    if(backup&&pathname.startsWith('/api/portable-backup/')&&method==='POST'){
+      if(pathname.endsWith('/open'))return backup.open();
+      if(pathname.endsWith('/cancel')){await backup.cancel();return {ok:true};}
+      const data=await body();
+      if(pathname.endsWith('/export'))return backup.export(data.sections);
+      if(pathname.endsWith('/restore'))return backup.restore(data.sections,data.duplicates);
+    }
+    if (workspaces && /^\/api\/workspaces(?:\/|$)/.test(pathname)) {
+      if(pathname==='/api/workspaces') {
+        if(method==='GET') {
+          const result=await workspaces.list();
+          for(const item of result.items)if(item.coverUrl)await media.registerAsset(await assets.get(item.coverAssetId));
+          return result;
+        }
+        if(method==='POST')return workspaces.create(await body());
+      }
+      if(pathname==='/api/workspaces/bootstrap'&&method==='POST')return workspaces.bootstrap(await body());
+      if(pathname==='/api/workspaces/switch'&&method==='POST')return workspaces.switch(await body());
+      const item=pathname.match(/^\/api\/workspaces\/([\w-]+)(?:\/(snapshots)(?:\/([\w-]+)(?:\/(restore))?)?)?$/);
+      if(item) {
+        const [,id,snap,snapshot,restore]=item;
+        if(!snap) {
+          if(method==='GET')return workspaces.get(id);
+          if(method==='PATCH')return workspaces.patch(id,await body());
+          if(method==='DELETE')return workspaces.remove(id);
+        }else if(!snapshot) {
+          if(method==='GET')return workspaces.listSnapshots(id);
+          if(method==='POST')return workspaces.snapshot(id,await body());
+        }else if(restore&&method==='POST')return workspaces.restore(id,{...await body(),snapshotId:snapshot});
+        else if(!restore&&method==='DELETE')return workspaces.removeSnapshot(id,snapshot);
+      }
+      throw failure(404,'工作区操作不存在。');
+    }
+    if (pathname.startsWith('/api/materials') && materials) {
+      if (pathname === '/api/materials') {
+        if (method === 'GET') {
+          const result = await materials.list(Object.fromEntries(query));
+          for (const item of result.items) if(item.image) await media.registerAsset(await assets.get(item.image.id));
+          return result;
+        }
+        if (method === 'POST') return materials.create(await body());
+      }
+      if (pathname === '/api/materials/batch' && method === 'POST') return materials.batch(await body());
+      if (pathname === '/api/materials/validate' && method === 'POST') return materials.validateReferences(await body());
+      if (pathname === '/api/materials/recover-vibe' && method === 'POST') {
+        const imageId=query.get('imageId');
+        const data=imageId?await nativeFiles.read((await media.media.original(imageId,false)).file):await bytes();
+        if(data.length>24*1024*1024)throw failure(413,'图片最大 24 MB。');
+        const {normalized,metadata}=await references.inspectNovelAiPng(data,{rawVibeMetadata:true});
+        const result=embeddedVibeFiles(normalized,metadata,Buffer);
+        if(!result.files.length)return {items:[],skipped:result.skipped,reason:result.reason};
+        const imported=await materials.importFile({identifier:'novelai-vibe-transfer-bundle',version:1,vibes:result.files});
+        for(const item of imported.items)if(item.image)await media.registerAsset(await assets.get(item.image.id));
+        return {...imported,skipped:result.skipped};
+      }
+      if (pathname === '/api/materials/import' && method === 'POST') {
+        const raw = await request.text();
+        if (raw.length > 48*1024*1024) throw failure(413,'Vibe 文件最大 48 MB。');
+        const result = await materials.importFile(raw);
+        for (const item of result.items) if(item.image) await media.registerAsset(await assets.get(item.image.id));
+        return result;
+      }
+      if (pathname === '/api/materials/from-booru' && method === 'POST') {
+        const input = await body(), image = await booru.image(input.postId,'original',{signal:request.signal});
+        if(image.bytes.byteLength>24*1024*1024)throw failure(413,'素材图片最大 24 MB。');
+        const asset = await assetResponse(await assets.save(image.bytes,{mime:image.type,originalName:image.name}));
+        return {asset};
+      }
+      if (pathname === '/api/materials/sets') {
+        if (method === 'GET') return materials.sets(query.get('kind'));
+        if (method === 'POST') return materials.saveSet(await body());
+      }
+      const set = pathname.match(/^\/api\/materials\/sets\/([0-9a-f-]+)$/i);
+      if (set && method === 'DELETE') return materials.deleteSet(set[1]);
+      const item = pathname.match(/^\/api\/materials\/([0-9a-f-]+)(?:\/(thumbnail|export))?$/i);
+      if (item && method === 'GET') {
+        if (item[2] === 'thumbnail') return new Response(await materials.thumbnail(item[1]),{headers:{'Content-Type':'image/webp'}});
+        if (item[2] === 'export') return new Response(JSON.stringify(await materials.exportFile(item[1])),{headers:{'Content-Type':'application/json','Content-Disposition':`attachment; filename="vibe-${item[1]}.naiv4vibe"`}});
+        return materials.detail(item[1]);
+      }
+      if (item && !item[2] && method === 'PUT') return materials.update(item[1],await body());
+      throw failure(404,'素材操作不存在。');
+    }
     if (pathname.startsWith('/api/booru/') && booru) {
+      if (booruLibrary && pathname.startsWith('/api/booru/library/')) {
+        const offset = Math.max(0, Math.min(100000, Number.parseInt(query.get('offset'), 10) || 0));
+        if (pathname === '/api/booru/library/tags') {
+          if (method === 'GET') return booruLibrary.tags({ category: query.get('category'), offset });
+          if (method === 'POST') return booruLibrary.saveTags((await body()).tags);
+        }
+        const tag = pathname.match(/^\/api\/booru\/library\/tags\/([a-f0-9-]+)$/i);
+        if (tag && method === 'DELETE') return booruLibrary.removeTag(tag[1]);
+        if (pathname === '/api/booru/library/posts' && method === 'GET') return booruLibrary.posts(offset);
+        const saved = pathname.match(/^\/api\/booru\/library\/posts\/([1-9]\d{0,12})(?:\/(status|thumbnail|metadata))?$/);
+        if (saved) {
+          const [, id, action] = saved;
+          if (!action && method === 'PUT') return booruLibrary.savePost(id, request.signal);
+          if (!action && method === 'DELETE') return booruLibrary.removePost(id);
+          if (method === 'GET') {
+            if (action === 'status') return { saved: await booruLibrary.has(id) };
+            const post = await booruLibrary.get(id);
+            if (action === 'thumbnail') return new Response(await assetThumbnail(post.assetId), { headers: { 'Content-Type': 'image/webp' } });
+            if (action === 'metadata') {
+              if (!post.original) return { available: false };
+              const { buffer } = await assets.resolve({ source: 'asset', id: post.assetId }, { signal: request.signal });
+              try {
+                const info = await references.inspectNovelAiPng(buffer, { alternateFormats: true });
+                return { available: true, data: info.rawParameters || info.metadata || {} };
+              } catch (error) {
+                if (error.status !== 422) throw error;
+                return { available: false };
+              }
+            }
+            await media.registerAsset(await assets.get(post.assetId));
+            return post;
+          }
+        }
+        throw failure(404, '收藏操作不存在。');
+      }
       if (pathname === '/api/booru/settings' && method === 'GET') return booru.settings();
       if (pathname === '/api/booru/settings' && method === 'PUT') return booru.save(await body());
       if (pathname === '/api/booru/test' && method === 'POST') return booru.test({ signal: request.signal });
@@ -98,6 +218,8 @@ export function createLocalApi({ database, settings, providers, client, assets, 
     }
     if (pathname === '/api/providers/relays' && method === 'POST') return providerCall('saveRelay', await body());
     if (pathname === '/api/providers/official/accounts' && method === 'POST') { const data = await body(); return providerCall('saveOfficialToken', data.name, data.token); }
+    const balanceMatch = pathname.match(/^\/api\/providers\/relays\/([^/]+)\/balance$/);
+    if (balanceMatch && method === 'GET') return providerCall('getRelayBalance', `relay:${decodeURIComponent(balanceMatch[1])}`);
     let match = pathname.match(/^\/api\/providers\/relays\/([^/]+)$/);
     if (match) {
       const id = `relay:${decodeURIComponent(match[1])}`;
@@ -124,13 +246,29 @@ export function createLocalApi({ database, settings, providers, client, assets, 
       limits: { maxBatchSize: settings.maxBatchSize, maxQueueSize: settings.maxQueueSize, maxStormSize: settings.maxStormSize },
       resources: await queue.resources(), counts: (await queue.jobs.list(new URLSearchParams('limit=1'))).counts, storageAudit: null };
     if (pathname === '/api/schemes') {
-      if (method === 'GET') return schemes.listSchemes();
+      if (method === 'GET') {
+        const items=await schemes.listSchemes();
+        await media.registerIds(items.map(item=>item.coverImageId));
+        return items;
+      }
       if (method === 'POST') return schemes.createScheme(await body());
     }
     match = pathname.match(/^\/api\/schemes\/([^/]+)$/);
     if (match && method === 'PUT') return schemes.updateScheme(match[1], await body());
     if (match && method === 'DELETE') return schemes.deleteScheme(match[1]);
     if (pathname === '/api/snippets' && method === 'GET') return schemes.listSnippets();
+    if (pathname === '/api/inspirations') {
+      if(method==='GET') {
+        const result=await schemes.listInspirations(Object.fromEntries(query));
+        for(const item of result.items)if(item.previewAssetId)await media.registerAsset(await assets.get(item.previewAssetId));
+        return result;
+      }
+      if(method==='POST')return schemes.saveInspiration(await body());
+    }
+    if(pathname==='/api/inspirations/batch'&&method==='POST')return schemes.manageInspirations(await body());
+    if(pathname==='/api/inspirations/undo'&&method==='POST')return schemes.undoInspirations(await body());
+    const inspiration=pathname.match(/^\/api\/inspirations\/([\w-]+)$/);
+    if(inspiration&&method==='PUT')return schemes.updateInspiration(inspiration[1],await body());
     if (pathname === '/api/snippets' && method === 'POST') return (await schemes.saveSnippet(await body())).data;
     match = pathname.match(/^\/api\/snippets\/([^/]+)$/);
     if (match && method === 'DELETE') return schemes.deleteSnippet(match[1]);
@@ -145,16 +283,29 @@ export function createLocalApi({ database, settings, providers, client, assets, 
       return new Response(method === 'HEAD' ? null : await nativeFiles.read(localPath('input-assets', row.stored_name)), { headers: { 'Content-Type': row.mime } });
     }
     if (pathname === '/api/payload-preview' && method === 'POST') return previewPayload((await body()).state);
-    if (pathname === '/api/inspect-image' && method === 'POST') return references.inspectNovelAiPng(await bytes());
+    if (pathname === '/api/inspect-image' && method === 'POST') return references.inspectNovelAiPng(await bytes(),{alternateFormats:true});
     if (pathname === '/api/jobs' && method === 'GET') {
       const result = await queue.jobs.list(query);
       await media.registerIds([...result.jobs.map(job => job.image_id), ...result.completedImages.map(item => item.image.id)]);
       return result;
     }
-    // 本机存储 (0.7.5): what the app keeps on the phone, by kind; the example-image cache can be cleared.
-    if (pathname === '/api/storage/usage' && method === 'GET') return PocketNative.storageUsage();
+    if (pathname === '/api/storage/usage' && method === 'GET') {
+      return { ...await PocketNative.storageUsage(), booruMemoryBytes: booru?.cacheUsage() || 0 };
+    }
+    if (pathname === '/api/storage/clear-cache' && method === 'POST') {
+      const { categories } = await body();
+      if (!Array.isArray(categories) || !categories.length || categories.length > Object.keys(STORAGE_CACHES).length ||
+        categories.some(key => typeof key !== 'string' || !Object.hasOwn(STORAGE_CACHES, key))) {
+        throw failure(400, '请选择要清理的缓存。');
+      }
+      const disk = [...new Set(categories)].filter(key => key !== DANBOORU_MEMORY_CACHE);
+      const clearDisk = () => PocketNative.clearLocalCaches({ folders: disk });
+      const folders = disk.length ? await (disk.includes(CODEX_DISK_CACHE) ? codex.clearCache(clearDisk) : clearDisk()) : {};
+      const memory = booru && categories.includes(DANBOORU_MEMORY_CACHE) ? await booru.clearCache().catch(() => null) : { freedBytes: 0 };
+      return { folders, memoryBytes: memory?.freedBytes ?? 0, booruFailed: memory == null };
+    }
     if (pathname === '/api/storage/example-cache' && method === 'DELETE') return PocketNative.clearExampleCache();
-    if (pathname === '/api/jobs/enqueue' && method === 'POST') { const data = await body(); return queue.enqueue(data.state, bounded(data.count, 1, settings.maxBatchSize)); }
+    if (pathname === '/api/jobs/enqueue' && method === 'POST') { const data = await body(); return queue.enqueue(data.state, bounded(data.count, 1, settings.maxBatchSize), typeof data.folderId === 'string' ? data.folderId.slice(0, 80) : null); }
     // Storm (0.7.3): the batch into the phone's queue; candidate artists from the installed 画风数据; 上一轮.
     if (pathname === '/api/jobs/enqueue-variants' && method === 'POST') { const data = await body(); return queue.enqueueStorm(data.state, data); }
     if (pathname === '/api/storm/candidates' && method === 'POST') {
@@ -200,25 +351,46 @@ export function createLocalApi({ database, settings, providers, client, assets, 
         if (!result.ok) throw failure(409, result.reason); queue.kick(); return result;
       }
     }
+    if (pathname === '/api/gallery/folders' && method === 'GET') return { folders: await media.folders.list() };
+    if (pathname === '/api/gallery/models' && method === 'GET') return {models:await media.gallery.modelFilters()};
+    if (pathname === '/api/gallery/folders' && method === 'POST') { const data = await body(); return media.folders.create(crypto.randomUUID(), data.name); }
+    if (pathname === '/api/gallery/folders/assign' && method === 'POST') { const data = await body(); return media.folders.assign(data.ids, data.folderIds, data.mode); }
+    const folderMatch = pathname.match(/^\/api\/gallery\/folders\/([A-Za-z0-9_-]{1,80})$/);
+    if (folderMatch && method === 'PATCH') return media.folders.rename(folderMatch[1], (await body()).name);
+    if (folderMatch && method === 'DELETE') return media.folders.remove(folderMatch[1]);
     if (pathname === '/api/images' && method === 'GET') { const result = await media.gallery.list(query); await media.registerIds(result.images.map(image => image.id)); return result; }
     if (pathname === '/api/images/batch-delete' && method === 'POST') { const data = await body(); return media.gallery.deleteImages(data.ids, { permanent: data.permanent === true }); }
+    if (pathname === '/api/images/trash/settings') {
+      if(method==='GET')return media.gallery.trashSettings();
+      if(method==='PUT')return media.gallery.updateTrashSettings((await body()).days);
+    }
     // 回收站 (1.8.4 / 0.6.1): as on the server.
     if (pathname === '/api/images/trash' && method === 'GET') {
-      const result = await media.gallery.listTrash();
+      const result = await media.gallery.listTrash(query);
       await media.registerTrashIds(result.images.map(image => image.id));
       return result;
     }
-    if (pathname === '/api/images/trash/restore' && method === 'POST') { const result = await media.gallery.restoreTrash((await body()).ids); await media.registerIds(result.restored); return result; }
+    if (pathname === '/api/images/trash/restore' && method === 'POST') {
+      const data=await body(),result=await media.gallery.restoreTrash(data.ids,{all:data.all===true});
+      await media.registerIds([result.latestImage?.id]);
+      return result;
+    }
     if (pathname === '/api/images/trash/purge' && method === 'POST') { const data = await body(); return media.gallery.purgeTrash({ ids: data.ids, all: data.all === true }); }
     match = pathname.match(/^\/api\/images\/trash\/([^/]+)\/(thumbnail|preview|original)$/);
     if (match && ['GET', 'HEAD'].includes(method)) {
       const descriptor = await media.trashMedia(decodeURIComponent(match[1]), match[2]);
       return new Response(method === 'HEAD' ? null : await nativeFiles.read(descriptor.file), { headers: { 'Content-Type': descriptor.mime, 'Cache-Control': 'no-store' } });
     }
-    match = pathname.match(/^\/api\/images\/([^/]+)(?:\/(payload|thumbnail|preview|original|clean|favorite|note))?$/);
+    match = pathname.match(/^\/api\/images\/([^/]+)(?:\/(job|payload|thumbnail|preview|original|clean|favorite|note))?$/);
     if (match) {
       const [, id, action] = match;
-      if (!action && method === 'GET') return media.gallery.getImage(id);
+      if (!action && method === 'GET') {
+        const item=await media.gallery.getImage(id);await media.registerRows([item]);return item;
+      }
+      if (action === 'job' && method === 'GET') {
+        const job=await media.gallery.linkedJob(id);
+        return {job,logs:job?await queue.control.getJobLogs(job.id,60):[]};
+      }
       if (!action && method === 'DELETE') return media.gallery.deleteImage(id);
       if (action === 'favorite' && method === 'POST') return media.gallery.setFavorite(id, (await body()).favorite);
       if (action === 'note' && method === 'PATCH') return media.gallery.setNote(id, (await body()).note);
@@ -269,9 +441,11 @@ export function createLocalApi({ database, settings, providers, client, assets, 
     async download(url, { destination = 'ask' } = {}) {
       const parsed = new URL(url, location.origin), match = parsed.pathname.match(/^\/api\/images\/([^/]+)\/(original|clean)$/);
       const booruImage = /^\/api\/booru\/posts\/\d+\/original$/.test(parsed.pathname);
+      const asset = parsed.pathname.match(/^\/api\/assets\/([a-f0-9-]+)\/original$/i);
+      const image = match || booruImage || asset;
       const save = async options => {
-        const result = (match || booruImage) && destination === 'album' ? await PocketNative.saveToGallery(options)
-          : (match || booruImage) && destination === 'folder' ? await PocketNative.exportToFolder(options)
+        const result = image && destination === 'album' ? await PocketNative.saveToGallery(options)
+          : image && destination === 'folder' ? await PocketNative.exportToFolder(options)
             : await PocketNative.exportFile(options);
         if (!result.saved && result.reason) throw new Error(result.reason === 'permission-denied' ? '没有保存权限，请到系统设置中授权，或更换下载位置。' : '图片未保存，请检查下载位置和权限。');
         return Boolean(result.saved);
@@ -280,6 +454,12 @@ export function createLocalApi({ database, settings, providers, client, assets, 
         const descriptor = await media.media.original(match[1], true);
         const name = descriptor.options.headers['Content-Disposition'].match(/filename="([^"]+)"/)?.[1] || 'nai-image.png';
         return save({ path: descriptor.file, mime: descriptor.mime, name });
+      }
+      if (asset) {
+        const row = await assets.get(asset[1]);
+        if (!row) throw failure(404, '图片文件不存在。');
+        const name = /^[\w.-]+\.(png|webp|jpe?g)$/i.test(row.original_name || '') ? row.original_name : row.stored_name;
+        return save({ path: localPath('input-assets', row.stored_name), mime: row.mime, name });
       }
       const response = await this.fetch(parsed.href);
       if (!response.ok) throw new Error((await response.json()).error);

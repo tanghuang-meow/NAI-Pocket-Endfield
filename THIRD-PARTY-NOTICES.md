@@ -2,6 +2,8 @@
 
 NAI Pocket is an independent client. Third-party names identify compatible services and sources, without implying endorsement.
 
+Endfield's local creation tools were informed by [Plana App (mc5024 / Sora_Light)](https://github.com/mc5024/Plana-App), GPL-3.0, reviewed at commit `3235bf1351822b25cbcd291f0910c3857142e56d`. We independently implement the functional design and NovelAI Vibe file interoperability in JavaScript and SQLite; no Plana source, Flutter UI, images, or assets are redistributed. See [research and license notes](docs/endfield/CREATION-ROADMAP.md).
+
 | Component or service | Use / attribution |
 | --- | --- |
 | [NovelAI](https://novelai.net/) | User-supplied account for image generation; no account or credits are bundled |

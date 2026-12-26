@@ -62,6 +62,9 @@ public class PocketNativePlugin extends Plugin {
         try {
             JSONArray entries = call.getArray("entries");
             if (entries == null || entries.length() > 5000) throw new IllegalArgumentException("Invalid media list");
+            if (Boolean.TRUE.equals(call.getBoolean("clearGallery", false))) {
+                PocketMediaClient.media.keySet().removeIf(route -> route.startsWith("/api/images/"));
+            }
             for (int i = 0; i < entries.length(); i++) {
                 org.json.JSONObject item = entries.getJSONObject(i);
                 String route = item.getString("route");
@@ -89,10 +92,25 @@ public class PocketNativePlugin extends Plugin {
         if (children != null) for (File child : children) total += sizeOf(child);
         return total;
     }
-    private static void deleteTree(File file) {
-        File[] children = file.listFiles();
-        if (children != null) for (File child : children) deleteTree(child);
-        file.delete();
+    private static long clearCacheFiles(File folder, File root) throws java.io.IOException {
+        long freed = 0;
+        File[] children = folder.listFiles();
+        if (children == null) return 0;
+        for (File child : children) {
+            String canonical = child.getCanonicalPath();
+            if (!canonical.equals(child.getAbsolutePath()) || !canonical.startsWith(root.getPath() + File.separator)) continue;
+            if (child.isDirectory()) freed += clearCacheFiles(child, root);
+            else if (child.isFile() && !child.getName().endsWith(".tmp")) {
+                long bytes = child.length();
+                if (child.delete()) freed += bytes;
+            }
+        }
+        return freed;
+    }
+    private long clearCacheFolder(String name) throws java.io.IOException {
+        File requested = new File(getContext().getFilesDir().getCanonicalFile(), name);
+        if (!requested.equals(requested.getCanonicalFile())) throw new java.io.IOException("Invalid cache folder");
+        return clearCacheFiles(requested, requested);
     }
     @PluginMethod public void storageUsage(PluginCall call) {
         storageThread.execute(() -> {
@@ -106,6 +124,9 @@ public class PocketNativePlugin extends Plugin {
                 result.put("databaseBytes", sizeOf(getContext().getDatabasePath("probe").getParentFile()));
                 result.put("cacheBytes", sizeOf(getContext().getCacheDir()));
                 result.put("freeBytes", stats.getAvailableBytes()); result.put("totalBytes", stats.getTotalBytes());
+                android.os.Debug.MemoryInfo memory = new android.os.Debug.MemoryInfo();
+                android.os.Debug.getMemoryInfo(memory);
+                result.put("processPssBytes", memory.getTotalPss() * 1024L);
                 call.resolve(result);
             } catch (Exception error) { call.reject("本机存储读取失败。", error); }
         });
@@ -113,17 +134,41 @@ public class PocketNativePlugin extends Plugin {
     @PluginMethod public void clearExampleCache(PluginCall call) {
         storageThread.execute(() -> {
             try {
-                File folder = new File(getContext().getFilesDir(), "artist-cache");
-                long freed = sizeOf(folder);
-                if (folder.exists()) deleteTree(folder);
+                long freed = clearCacheFolder("artist-cache");
                 JSObject result = new JSObject(); result.put("freedBytes", freed); call.resolve(result);
             } catch (Exception error) { call.reject("例图缓存清理失败。", error); }
+        });
+    }
+    @PluginMethod public void clearLocalCaches(PluginCall call) {
+        JSONArray requested = call.getArray("folders");
+        Set<String> allowed = new java.util.HashSet<>(java.util.Arrays.asList("artist-cache", "previews", "input-thumbnails", "codex-cache"));
+        Set<String> folders = new java.util.LinkedHashSet<>();
+        if (requested == null || requested.length() < 1 || requested.length() > allowed.size()) {
+            call.reject("请选择要清理的缓存。");
+            return;
+        }
+        for (int i = 0; i < requested.length(); i++) {
+            String folder = requested.optString(i, "");
+            if (!allowed.contains(folder)) {
+                call.reject("无效的缓存类别。");
+                return;
+            }
+            folders.add(folder);
+        }
+        storageThread.execute(() -> {
+            JSObject result = new JSObject();
+            for (String folder : folders) {
+                try { result.put(folder, clearCacheFolder(folder)); }
+                catch (Exception error) { result.put(folder, -1); }
+            }
+            call.resolve(result);
         });
     }
 
     // Start-up record (0.7.7): see BootRecord.
     @PluginMethod public void bootBegin(PluginCall call) { call.resolve(BootRecord.begin(getContext(), call.getString("version", ""))); }
-    @PluginMethod public void bootMark(PluginCall call) { BootRecord.mark(getContext(), call.getString("step", "")); call.resolve(); }
+    @PluginMethod public void bootMark(PluginCall call) { BootRecord.mark(getContext(), call.getString("step", ""), call.getString("operation", "")); call.resolve(); }
+    @PluginMethod public void bootFail(PluginCall call) { BootRecord.fail(getContext(), call.getObject("failure", new JSObject())); call.resolve(); }
     @PluginMethod public void bootDone(PluginCall call) { BootRecord.done(getContext()); call.resolve(); }
 
     @PluginMethod public void setAppearance(PluginCall call) {
@@ -149,6 +194,60 @@ public class PocketNativePlugin extends Plugin {
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
             .setType(call.getString("mime", "application/octet-stream")).putExtra(Intent.EXTRA_TITLE, name);
         startActivityForResult(call, intent, "exportResult");
+    }
+
+    // The portable backup bridge never reads the vault or accepts arbitrary archive paths.
+    private final ExecutorService backupThread = Executors.newSingleThreadExecutor();
+    @PluginMethod public void backupBuild(PluginCall call) {
+        backupThread.execute(() -> {
+            try {
+                String id=call.getString("id"); JSONArray entries=call.getArray("entries");
+                String manifest=call.getString("manifest");
+                if(entries==null||manifest==null||entries.length()>PortableBackupArchive.MAX_ENTRIES-2)throw new IllegalArgumentException("Invalid archive plan");
+                java.util.Map<String,String> plan=new java.util.LinkedHashMap<>();
+                for(int i=0;i<entries.length();i++){org.json.JSONObject row=entries.getJSONObject(i);if(plan.put(row.getString("entry"),row.getString("path"))!=null)throw new IllegalArgumentException("Duplicate archive entry");}
+                File output=PortableBackupArchive.create(getContext().getFilesDir(),id,manifest.getBytes(StandardCharsets.UTF_8),plan);
+                JSObject result=new JSObject();result.put("path","backup-exchange/"+id+"/backup.zip");result.put("bytes",output.length());call.resolve(result);
+            }catch(Exception error){call.reject("备份创建失败："+error.getMessage(),error);}
+        });
+    }
+    @PluginMethod public void backupPick(PluginCall call) {
+        Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        startActivityForResult(call,intent,"backupPickResult");
+    }
+    @ActivityCallback private void backupPickResult(PluginCall call,ActivityResult result) {
+        if(call==null)return;
+        if(result.getResultCode()!=Activity.RESULT_OK||result.getData()==null||result.getData().getData()==null){JSObject answer=new JSObject();answer.put("cancelled",true);call.resolve(answer);return;}
+        backupThread.execute(()->{
+            String id=java.util.UUID.randomUUID().toString();
+            try(InputStream in=getContext().getContentResolver().openInputStream(result.getData().getData())){
+                if(in==null)throw new java.io.IOException("Cannot open selected file");
+                long bytes=PortableBackupArchive.extract(getContext().getFilesDir(),id,in);
+                JSObject answer=new JSObject();answer.put("id",id);answer.put("bytes",bytes);call.resolve(answer);
+            }catch(Exception error){call.reject("备份读取失败："+error.getMessage(),error);}
+        });
+    }
+    @PluginMethod public void backupCopy(PluginCall call) {
+        backupThread.execute(()->{
+            try{
+                JSONArray entries=call.getArray("entries");
+                if(entries==null||entries.length()>PortableBackupArchive.MAX_ENTRIES)throw new IllegalArgumentException("Invalid restore plan");
+                java.util.List<java.util.Map.Entry<String,String>> moves=new java.util.ArrayList<>();
+                for(int i=0;i<entries.length();i++){org.json.JSONObject row=entries.getJSONObject(i);moves.add(new java.util.AbstractMap.SimpleImmutableEntry<>(row.getString("entry"),row.getString("path")));}
+                PortableBackupArchive.copy(getContext().getFilesDir(),call.getString("id"),moves);call.resolve();
+            }catch(Exception error){call.reject("恢复素材文件失败："+error.getMessage(),error);}
+        });
+    }
+    @PluginMethod public void backupClear(PluginCall call) {
+        backupThread.execute(()->{
+            try{
+                File stage=PortableBackupArchive.session(getContext().getFilesDir(),call.getString("id"));
+                PortableBackupArchive.delete(stage);
+                if(stage.exists())throw new java.io.IOException("Could not remove temporary backup files");
+                call.resolve();
+            }
+            catch(Exception e){call.reject("清理备份临时文件失败。",e);}
+        });
     }
 
     private SharedPreferences exportPreferences() {

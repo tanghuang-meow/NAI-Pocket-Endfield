@@ -51,20 +51,34 @@ export function escapeGalleryLike(value) {
 export const GALLERY_KINDS = Object.freeze(['gallery', 'rotation', 'iteration']);
 export const normalizeGalleryKind = value => (GALLERY_KINDS.includes(String(value || '')) ? String(value) : 'gallery');
 
-export function buildGalleryFilter({ favorite = false, query = '', since = 0, until = 0, snapshot = null, cursor = null, kind = 'gallery' } = {}, { includeCursor = true } = {}) {
+export function buildGalleryFilter({ favorite = false, unfavorited = false, facets = null, query = '', since = 0, until = 0, snapshot = null, cursor = null, kind = 'gallery', folder = 'all' } = {}, { includeCursor = true } = {}) {
   const clauses = [];
   const values = [];
   if (favorite) clauses.push('favorite=1');
+  else if (unfavorited) clauses.push('favorite=0');
 
   // Scoped to one kind, never "everything": the two views stay separate by design.
   clauses.push('kind=?');
   values.push(normalizeGalleryKind(kind));
+  if (folder === 'unclassified') clauses.push('id NOT IN (SELECT image_id FROM gallery_folder_members)');
+  else if (folder && folder !== 'all') {
+    clauses.push('id IN (SELECT image_id FROM gallery_folder_members WHERE folder_id=?)');
+    values.push(folder);
+  }
 
   const cleanQuery = String(query || '').trim().slice(0, 120);
   if (cleanQuery) {
     const contains = `%${escapeGalleryLike(cleanQuery)}%`;
     clauses.push("(prompt LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\' OR CAST(seed AS TEXT)=?)");
     values.push(contains, contains, cleanQuery);
+  }
+  if(facets){
+    const tests=['ready=1'];
+    if(facets.model){tests.push('model=?');values.push(facets.model==='unknown'?'':facets.model);}
+    for(const [key,column] of [['role','role_text'],['artist','artist_text'],['positive','positive_text']]){
+      for(const term of facets[key]||[]){tests.push(`instr(${column},?)>0`);values.push(term);}
+    }
+    clauses.push(`id IN (SELECT id FROM gallery_filter_index WHERE ${tests.join(' AND ')})`);
   }
 
   const cleanSince = Number(since);
@@ -100,10 +114,13 @@ export function galleryImageSummary(row) {
   if (!row) return null;
   // `rotation_artist` is the raw SQL alias; it is exposed as a plain `artist` and only
   // when it has a value, so an ordinary gallery row keeps exactly the shape it had.
-  const { rotation_artist: rotationArtist, ...rest } = row;
+  const { rotation_artist: rotationArtist, folder_ids_json: folderJson, ...rest } = row;
+  let folderIds;
+  if (folderJson !== undefined) { try { folderIds = JSON.parse(folderJson); } catch { folderIds = []; } }
   const artist = typeof rotationArtist === 'string' ? rotationArtist.trim().slice(0, 160) : '';
   return {
     ...rest,
+    ...(folderIds ? { folderIds } : {}),
     ...(artist ? { artist } : {}),
     favorite: Boolean(row.favorite),
     thumbUrl: `/api/images/${row.id}/thumbnail`,

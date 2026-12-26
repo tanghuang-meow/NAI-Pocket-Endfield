@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { normalizeProviderId, isOfficialProvider, providerCapabilities } from '../public/provider-route.js';
 import { createProviderService } from '../service/providers.js';
 
-function service({ allowCustomRelays = true, store = new Map() } = {}) {
+function service({ allowCustomRelays = true, store = new Map(), http } = {}) {
   let next = 0;
   const providers = createProviderService({
     settings: { rbqNaiImageApi: 'https://gnai.rbq.my/ai/generate-image', naiImageApi: 'https://image.novelai.net/ai/generate-image' },
@@ -12,7 +12,7 @@ function service({ allowCustomRelays = true, store = new Map() } = {}) {
     secrets: { encrypt: value => `enc:${value}`, decrypt: value => (value ? String(value).replace(/^enc:/, '') : '') },
     ids: { next: () => `relay-id-${String(++next).padStart(4, '0')}` },
     clock: { now: () => 1000 },
-    allowCustomRelays
+    allowCustomRelays, ...(http ? { http } : {})
   });
   return { providers, store };
 }
@@ -160,4 +160,40 @@ test('RBQ keeps its id and key storage, and its key can be removed', () => {
   assert.equal(providers.generationProvider('rbq').apiUrl, 'https://gnai.rbq.my/ai/generate-image');
   assert.equal(providers.deleteRbqToken().rbq.configured, false);
   assert.throws(() => providers.generationProvider('rbq'), error => error.status === 400);
+});
+
+
+test('optional point balance uses only the selected HTTPS relay origin and returns a normalized value', async () => {
+  const calls = [];
+  const { providers } = service({ http: { fetch: async (url, init) => { calls.push({url, init}); return Response.json({points:4}); } } });
+  const aurora = providers.saveRelay({name:'Aurora fixture',apiUrl:'https://love.auroralove.cc/api/ai/generate-image',key:'synthetic-aurora-key'});
+  assert.equal(aurora.providers.relays[0].balanceSupported,true);
+  assert.deepEqual(await providers.getRelayBalance(aurora.providerId),{supported:true,amount:4,unit:'点',fetchedAt:1000});
+  assert.equal(calls[0].url,'https://love.auroralove.cc/api/points');
+  assert.equal(calls[0].init.method,'GET');
+  assert.equal(calls[0].init.redirect,'error');
+  assert.equal(calls[0].init.headers.Authorization,'Bearer synthetic-aurora-key');
+  const other = providers.saveRelay({name:'other',apiUrl:'https://relay.example.com/gen',key:'synthetic-other-key'});
+  assert.deepEqual(await providers.getRelayBalance(other.providerId),{supported:false});
+  assert.equal(calls.length,1);
+  providers.saveRelay({id:other.providerId,name:'other',apiUrl:'https://relay.example.com/gen',balanceMode:'points'});
+  assert.equal((await providers.getRelayBalance(other.providerId)).amount,4);
+  assert.equal(calls[1].url,'https://relay.example.com/api/points');
+  assert.equal(calls[1].init.headers.Authorization,'Bearer synthetic-other-key');
+  providers.saveRelay({id:other.providerId,name:'other',apiUrl:'http://relay.example.com/gen',allowInsecureHttp:true,balanceMode:'points'});
+  assert.deepEqual(await providers.getRelayBalance(other.providerId),{supported:false});
+  assert.equal(calls.length,2);
+  providers.saveRelay({id:aurora.providerId,name:'Aurora fixture',apiUrl:'https://love.auroralove.cc/gen',balanceMode:'none'});
+  assert.deepEqual(await providers.getRelayBalance(aurora.providerId),{supported:false});
+});
+
+test('balance failure does not masquerade as zero or expose response secrets', async () => {
+  let reply = Response.json({points:null});
+  const {providers} = service({http:{fetch:async()=>reply}});
+  const saved=providers.saveRelay({name:'A',apiUrl:'https://love.auroralove.cc/gen',key:'synthetic-aurora-key'});
+  await assert.rejects(providers.getRelayBalance(saved.providerId),/有效的点数/);
+  reply=Response.json({detail:'synthetic-aurora-key'},{status:401});
+  await assert.rejects(providers.getRelayBalance(saved.providerId),error=>/密钥无效/.test(error.message)&&!error.message.includes('synthetic-aurora-key'));
+  reply=Response.json({points:0});
+  assert.equal((await providers.getRelayBalance(saved.providerId)).amount,0);
 });

@@ -1,5 +1,10 @@
+import { MATERIAL_SCHEMA } from './materials.js';
+import { WORKSPACE_SCHEMA } from './workspaces.js';
+import { SNIPPET_DETAILS_SCHEMA } from './schemes.js';
+import { GALLERY_INDEX_SCHEMA } from '../gallery-index.js';
+import { BOORU_LIBRARY_SCHEMA } from './booru-library.js';
 // Shared app tables. Owner sessions, collection and automation stay in the Node schema.
-export const APP_SCHEMA = `CREATE TABLE IF NOT EXISTS schemes (
+export const APP_SCHEMA = MATERIAL_SCHEMA + '\n' + WORKSPACE_SCHEMA + '\n' + SNIPPET_DETAILS_SCHEMA + '\n' + `CREATE TABLE IF NOT EXISTS schemes (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL UNIQUE,
       data_json TEXT NOT NULL,
@@ -140,6 +145,35 @@ CREATE TABLE IF NOT EXISTS app_state (
       value TEXT NOT NULL
     );
 
+-- Local gallery folders: one image may have several memberships. No media is copied.
+CREATE TABLE IF NOT EXISTS gallery_folders (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      created_at INTEGER NOT NULL
+    );
+CREATE TABLE IF NOT EXISTS gallery_folder_members (
+      image_id TEXT NOT NULL,
+      folder_id TEXT NOT NULL,
+      PRIMARY KEY(image_id,folder_id)
+    );
+CREATE INDEX IF NOT EXISTS idx_gallery_folder_members_folder ON gallery_folder_members(folder_id,image_id);
+CREATE TABLE IF NOT EXISTS gallery_job_folders (
+      job_id TEXT PRIMARY KEY,
+      folder_id TEXT NOT NULL
+    );
+-- Seed exactly once, including on an upgrade; user-deleted defaults stay deleted.
+INSERT OR IGNORE INTO gallery_folders(id,name,created_at)
+ SELECT 'default-art','唯美',1 WHERE NOT EXISTS (SELECT 1 FROM app_state WHERE key='gallery_folders_initialized');
+INSERT OR IGNORE INTO gallery_folders(id,name,created_at)
+ SELECT 'default-adult','涩涩',2 WHERE NOT EXISTS (SELECT 1 FROM app_state WHERE key='gallery_folders_initialized');
+INSERT OR IGNORE INTO app_state(key,value) VALUES ('gallery_folders_initialized','1');
+-- Keep each complete trigger on one line. Android UtilsSQLite splits execute() at semicolon-newline
+-- before sending commands to SQLite and only rejoins a standalone END with the preceding fragment.
+CREATE TRIGGER IF NOT EXISTS gallery_folder_delete AFTER DELETE ON gallery_folders BEGIN DELETE FROM gallery_folder_members WHERE folder_id=old.id; DELETE FROM gallery_job_folders WHERE folder_id=old.id; END;
+CREATE TRIGGER IF NOT EXISTS gallery_folder_image_delete AFTER DELETE ON images BEGIN DELETE FROM gallery_folder_members WHERE image_id=old.id; END;
+CREATE TRIGGER IF NOT EXISTS gallery_folder_job_delete AFTER DELETE ON jobs BEGIN DELETE FROM gallery_job_folders WHERE job_id=old.id; END;
+CREATE TRIGGER IF NOT EXISTS gallery_folder_image_insert AFTER INSERT ON images BEGIN INSERT OR IGNORE INTO gallery_folder_members(image_id,folder_id) SELECT new.id,j.folder_id FROM gallery_job_folders j JOIN gallery_folders f ON f.id=j.folder_id WHERE j.job_id=new.job_id; DELETE FROM gallery_job_folders WHERE job_id=new.job_id; END;
+
 CREATE TABLE IF NOT EXISTS artist_preferences (
       artist TEXT PRIMARY KEY,
       favorite INTEGER NOT NULL DEFAULT 0,
@@ -208,4 +242,4 @@ CREATE TABLE IF NOT EXISTS artist_resource_generated (
     );
 CREATE INDEX IF NOT EXISTS idx_artist_resource_generated_artist ON artist_resource_generated(artist, position, id);
 CREATE INDEX IF NOT EXISTS idx_artist_resource_generated_set ON artist_resource_generated(set_id);
-`;
+` + GALLERY_INDEX_SCHEMA + '\n' + BOORU_LIBRARY_SCHEMA;

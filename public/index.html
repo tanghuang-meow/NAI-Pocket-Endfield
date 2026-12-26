@@ -16,6 +16,8 @@
 <link rel="stylesheet" href="/artist-browser.css">
 <link rel="stylesheet" href="/gallery-enhancements.css">
 <link rel="stylesheet" href="/booru.css">
+<link rel="stylesheet" href="/material-library.css">
+<link rel="stylesheet" href="/image-compare.css">
 </head>
 <body class="native-mode native-booting">
   <div id="toastHost" class="toast-host" aria-live="polite"></div>
@@ -87,6 +89,7 @@
             
             <button type="button" role="menuitem" data-menu-action="brackets">括号权重转数字</button>
             <button type="button" role="menuitem" data-menu-action="default-scheme" data-owner-only="">载入默认方案</button>
+            <button id="workspaceMenuShortcut" class="hidden" type="button" role="menuitem" data-proxy="#openWorkspaceLibrary" data-owner-only="">创作工作区</button>
             <button type="button" role="menuitem" data-proxy="#clearTagsButton">清空正面 Tag</button>
             <button type="button" role="menuitem" data-proxy="#clearNegativeButton">清空负面提示词</button>
             
@@ -233,6 +236,7 @@
                   <button id="maskRedoButton" class="ghost" type="button">重做</button>
                   <button id="maskInvertButton" class="ghost" type="button">反选</button>
                   <button id="maskClearButton" class="ghost danger" type="button">清空</button>
+                  <button id="saveWorkspaceMask" class="ghost hidden" type="button">保存 Mask</button>
                 </div>
                 <p id="focusedInpaintStatus" class="hint focused-inpaint-status hidden" role="status" aria-live="polite"></p>
                 <p id="maskStatus" class="hint">尚未绘制 Mask。</p>
@@ -451,6 +455,8 @@
         </div>
         <div class="codex-tools">
           <input id="codexSearch" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题或 Tag" aria-label="搜索法典">
+          <button id="codexRandom" class="ghost" type="button" disabled>随机</button>
+          <button id="codexFavorites" class="ghost" type="button" aria-haspopup="dialog">收藏</button>
         </div>
         <div id="codexPath" class="codex-path"></div>
       </div>
@@ -564,6 +570,11 @@
             <button id="importButton" class="ghost" type="button" data-owner-only="">导入备份</button><input id="importFile" type="file" accept="application/json" hidden="">
           </div>
         </div>
+        <div id="creationTools" class="creation-launch hidden" role="group" aria-label="创作工具">
+          <button id="openWorkspaceLibrary" class="ghost" type="button">创作工作区</button>
+          <button id="openInspirationLibrary" class="ghost" type="button">灵感库</button>
+          <button id="openPortableBackup" class="ghost" type="button">本地备份</button>
+        </div>
         <div class="scheme-library-create">
           <input id="schemeLibraryName" placeholder="新方案名称">
           <button id="schemeLibrarySaveCurrent" class="primary" type="button">保存当前参数</button>
@@ -614,6 +625,8 @@
             <button id="galleryClearSelection" class="ghost hidden" type="button">清空</button>
             <button id="galleryDownloadSelected" class="primary hidden" type="button">下载所选</button>
             <button id="galleryCancelDownload" class="ghost hidden" type="button">停止下载</button>
+            <button id="galleryCompareSelected" class="ghost hidden" type="button" data-owner-only="">对比两图</button>
+            <button id="galleryOrganizeSelected" class="ghost hidden" type="button" data-owner-only="">整理文件夹</button>
             <button id="galleryDeleteSelected" class="ghost danger hidden" type="button" data-owner-only="">删除</button>
             <span id="gallerySelectionText" class="hint hidden">已选择 0 张</span>
             <button id="galleryExitSelection" class="ghost hidden" type="button">完成</button>
@@ -638,17 +651,22 @@
             <input id="galleryDateTo" type="date" aria-label="图库结束日期">
           </div>
           <button id="galleryNewImagesButton" class="ghost compact-button hidden" type="button">载入新图</button>
-          <span id="galleryResultSummary" class="hint">—</span>
+          <select id="galleryModelFilter" class="hidden" aria-label="图库模型版本"><option value="">全部模型</option></select>
+          <button id="galleryAdvancedFilters" class="ghost hidden" type="button" aria-haspopup="dialog">筛选</button>
+          <div class="gallery-results-row"><span id="galleryResultSummary" class="hint">—</span><div id="galleryFolderControls" class="gallery-folder-controls" hidden><select id="galleryFolderSelect" aria-label="当前图库文件夹"><option value="all">全部</option></select><button id="galleryFolderManage" type="button" class="ghost" aria-label="管理文件夹" title="管理文件夹">⋯</button></div></div>
         </div>
         <div id="storageMeter" class="storage-meter"></div>
         <div id="galleryTrashBar" class="gallery-trash-bar" hidden="">
-          <p>删除的图片在这里保留 24 小时，之后自动彻底删除。如果是画师「生成例图」生成的图，画师资料里对应的那张例图也会一起删除。</p>
+          <p id="galleryTrashPolicy">删除的图片在这里保留 24 小时，之后自动彻底删除。</p>
           <div class="gallery-trash-bar-actions">
+            <label id="galleryTrashDaysField" class="hidden">保留时间<select id="galleryTrashDays" aria-label="回收站保留时间"><option value="1">24 小时</option><option value="3">3 天</option><option value="7">7 天</option></select></label>
             <button id="galleryTrashRestoreAll" class="primary" type="button">全部恢复</button>
             <button id="galleryTrashEmpty" class="ghost danger" type="button">清空回收站</button>
           </div>
         </div>
+        <button id="loadEarlierGallery" class="ghost wide hidden" type="button">返回上段 · 较新的图片</button>
         <div id="galleryGrid" class="gallery-grid empty-state">暂无图片</div>
+        <div id="galleryTrashPager" class="gallery-trash-bar-actions hidden" aria-label="回收站分页"><button id="galleryTrashPrevious" class="ghost" type="button">上一页</button><span id="galleryTrashPage" class="hint"></span><button id="galleryTrashNext" class="ghost" type="button">下一页</button></div>
         <button id="loadMoreButton" class="ghost wide hidden">加载更多</button>
       </div>
     </section>
@@ -706,7 +724,7 @@
           <option value="custom">自定义</option>
         </select>
         <input id="customCount" class="floating-custom-count" type="number" min="1" value="4" inputmode="numeric" aria-label="自定义生成张数" hidden="">
-        <button id="floatingGenerateButton" class="primary floating-generate-button generate-button" data-count="1" type="button">抽一发</button>
+        <button id="floatingGenerateButton" class="primary floating-generate-button generate-button" data-count="1" type="button">抽1张</button>
         <button id="floatingQueueButton" class="ghost floating-queue-button" type="button">队列 <span id="floatingQueueCount">0</span></button>
       </div>
 
@@ -758,6 +776,7 @@
                 <input id="relayName" type="text" maxlength="60" autocomplete="off" placeholder="名称" hidden="">
                 <input id="relayApiUrl" type="url" maxlength="500" autocomplete="off" spellcheck="false" placeholder="https://…/generate-image" hidden="">
                 <label id="relayHttpField" class="check-label" hidden=""><input id="relayAllowHttp" type="checkbox">允许此中转使用 HTTP（明文传输）</label>
+                <label id="relayBalanceField" hidden>余额查询<select id="relayBalanceMode"><option value="auto">自动识别（Aurora）</option><option value="points">兼容点数接口（同站 /api/points）</option><option value="none">关闭余额查询</option></select></label>
                 <input id="rbqApiKey" type="password" autocomplete="new-password" spellcheck="false" placeholder="粘贴 Key">
                 <input id="relayExtraKey" type="password" autocomplete="new-password" spellcheck="false" placeholder="内部 NAI Key（需拼接时填写；已填完整 Token 则留空）" hidden="">
                 <div class="official-token-form-actions">
@@ -813,7 +832,7 @@
   </div>
 
   <dialog id="featureMapDialog" class="feature-map-dialog" aria-labelledby="featureMapTitle">
-    <div class="dialog-header"><div><strong id="featureMapTitle">能做什么</strong><small>按你想做的事找，点「带我去」直接打开</small></div><button id="closeFeatureMap" class="icon-button" type="button" aria-label="关闭">×</button></div>
+    <div class="dialog-header"><div><strong id="featureMapTitle">能做什么</strong><small>按你想做的事找，点「带我去」直接打开</small></div><div id="helpBalance" class="help-balance" hidden><small class="balance-provider">账户余额</small><strong class="balance-value" role="status" aria-live="polite">—</strong><button type="button" class="ghost balance-refresh" aria-label="刷新余额">刷新</button><small class="balance-detail" role="status"></small></div><button id="closeFeatureMap" class="icon-button" type="button" aria-label="关闭">×</button></div>
     <div id="featureMapBody" class="feature-map-body"></div>
   </dialog>
 
@@ -1038,6 +1057,9 @@
         <div id="inspectWarnings" class="inspect-warnings hidden"></div>
         <p id="inspectActionStatus" class="hint restore-loading-status hidden" role="status" aria-live="polite"></p>
         <div class="dialog-actions inspect-actions">
+          <button id="inspectSelectiveImport" class="ghost hidden" type="button">选择性导入</button>
+          <button id="inspectCopyJson" class="ghost hidden" type="button">复制 JSON</button>
+          <button id="inspectSaveClean" class="ghost hidden" type="button">另存无元数据副本</button>
           <button id="inspectPromptOnly" class="ghost" type="button" title="只恢复正面和负面提示词，其它参数保持不变">只恢复提示词</button>
           <button id="inspectRestoreAll" class="primary" type="button" data-onboarding-target="inspect-all">恢复全部参数</button>
         </div>
@@ -1067,6 +1089,7 @@
           <div class="dialog-image-actions" aria-label="图片管理操作">
             <button id="dialogFavorite" class="ghost dialog-favorite-button" type="button" data-owner-only="">☆ 收藏</button>
             <button id="dialogDownload" class="ghost" type="button" data-owner-only="">下载</button>
+            <button id="dialogOrganize" class="ghost hidden" type="button" data-owner-only="">文件夹</button>
             <button id="dialogDelete" class="ghost danger" type="button" data-owner-only="">删除</button>
           </div>
           <div class="dialog-image-actions dialog-creative-actions" aria-label="图片再创作操作" data-owner-only="">
@@ -1091,6 +1114,7 @@
           <button id="dialogCreateFromImage" class="ghost" type="button">用此图创作 ▾</button>
           
           <button id="dialogTaggerFromImage" class="ghost" type="button" data-owner-only="">✦ 反推 Tag</button>
+          <button id="dialogGalleryJob" class="ghost hidden" type="button">生成任务</button>
         </div>
         <div id="dialogMeta" class="meta-list"></div>
         <details id="dialogPayload" class="dialog-payload">
@@ -1136,6 +1160,7 @@
       <button id="closeImageRestoreDialog" class="icon-button" type="button" aria-label="关闭">×</button>
     </div>
     <div class="image-restore-body">
+      <button id="gallerySelectiveImport" class="ghost hidden" type="button">选择性导入 / 导出元数据</button>
       <div class="restore-merge-switch" role="group" aria-label="恢复方式">
         <button type="button" data-restore-merge="replace" aria-pressed="true">替换</button>
         <button type="button" data-restore-merge="append" aria-pressed="false">追加</button>
@@ -1293,7 +1318,7 @@
     <div class="dialog-actions nai-import-actions">
       <button id="analyzeNaiImportButton" class="ghost" type="button">重新识别</button>
       <button id="importNaiStructuredButton" class="ghost" type="button">解析到 Tag 编辑器</button>
-      <button id="importNaiDirectButton" class="primary" type="button">原样复现并抽一发</button>
+      <button id="importNaiDirectButton" class="primary" type="button">原样复现并抽1张</button>
     </div>
   </dialog>
 

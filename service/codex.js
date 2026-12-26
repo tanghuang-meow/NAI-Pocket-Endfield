@@ -1,4 +1,4 @@
-import { CODEX_SITE, MEDIA_FALLBACK, normalizeCodexIndex, metaView, imageUrl, slimEntry, parseCodexParams, normalizeCodexData, queryCodexData, withCurrentIndex, CODEX_DATA_FORMAT } from '../public/codex-core.js';
+import { CODEX_SITE, MEDIA_FALLBACK, normalizeCodexIndex, metaView, imageUrl, slimEntry, parseCodexParams, normalizeCodexData, queryCodexData, findCodexEntry, validCodexEntryKey, withCurrentIndex, CODEX_DATA_FORMAT } from '../public/codex-core.js';
 export { CODEX_SITE, parseCodexParams } from '../public/codex-core.js';
 
 // Read-only access to the QuickTagCloud 法典 (community prompt codexes), used as
@@ -16,6 +16,23 @@ const MEMORY_SLOTS = 3;
 let indexCache = null;   // { at, codexes, media }
 const memory = new Map(); // codexId -> { version, data }
 const inflight = new Map();
+let cacheRevision = 0;
+let cacheWork = Promise.resolve();
+let clearing = null;
+function serializeCache(work) {
+  const task = cacheWork.then(work);
+  cacheWork = task.catch(() => {});
+  return task;
+}
+function clearCache(clearFiles) {
+  cacheRevision++;
+  indexCache = null;
+  memory.clear();
+  inflight.clear();
+  const task = serializeCache(clearFiles).finally(() => { if (clearing === task) clearing = null; });
+  clearing = task;
+  return task;
+}
 
 const text = value => typeof value === 'string' ? value : '';
 const safeName = value => String(value).replace(/[^A-Za-z0-9._@-]/g, '_').slice(0, 160);
@@ -40,7 +57,9 @@ async function fetchJson(url, { timeoutMs = 30_000 } = {}) {
 }
 
 async function codexIndex() {
+  if (clearing) await clearing.catch(() => {});
   if (indexCache && clock.now() - indexCache.at < INDEX_TTL_MS) return indexCache;
+  const revision = cacheRevision;
   const file = 'index.json';
   try {
     const [list, media] = await Promise.all([
@@ -48,12 +67,17 @@ async function codexIndex() {
       fetchJson(`${CODEX_SITE}/data/media.json`).catch(() => MEDIA_FALLBACK)
     ]);
     const { raw, media: normalizedMedia } = normalizeCodexIndex(list, media);
-    indexCache = { at: clock.now(), raw, media: normalizedMedia };
-    await cache.write(file, { raw, media: indexCache.media });
+    const index = { at: clock.now(), raw, media: normalizedMedia };
+    await serializeCache(async () => {
+      if (revision !== cacheRevision) return;
+      indexCache = index;
+      await cache.write(file, { raw, media: index.media });
+    });
+    return index;
   } catch (error) {
     // Offline or upstream trouble: fall back to the last good index.
     const saved = !indexCache ? await cache.read(file) : null;
-    if (saved) {
+    if (saved && revision === cacheRevision) {
       indexCache = { at: clock.now() - INDEX_TTL_MS + 60_000, raw: saved.raw, media: saved.media };
     }
     if (!indexCache) throw error;
@@ -67,6 +91,8 @@ async function listCodexes() {
 }
 
 async function loadCodex(id) {
+  if (clearing) await clearing.catch(() => {});
+  const revision = cacheRevision;
   const index = await codexIndex();
   const meta = index.raw.find(item => item.id === id);
   if (!meta) throw Object.assign(new Error('没有这部法典。'), { status: 404 });
@@ -91,24 +117,33 @@ async function loadCodex(id) {
       }
       data = normalizeCodexData(meta, raw, index.media);
       raw = null;
-      await cache.replace(`${safeName(id)}@`, file, data);
+      await serializeCache(() => revision === cacheRevision ? cache.replace(`${safeName(id)}@`, file, data) : undefined);
     }
     data = withCurrentIndex(data, meta, index.media);
+    if (revision !== cacheRevision) return data;
     memory.set(id, { version, data });
     while (memory.size > MEMORY_SLOTS) memory.delete(memory.keys().next().value);
     return data;
-  })().finally(() => inflight.delete(id));
-  inflight.set(id, task);
+  })().finally(() => { if (inflight.get(id) === task) inflight.delete(id); });
+  if (revision === cacheRevision) inflight.set(id, task);
   return task;
 }
 
-async function queryCodex(id, { path: rawPath = '', q = '', offset = 0, limit = 40 } = {}) {
+async function queryCodex(id, { path: rawPath = '', q = '', offset = 0, limit = 40, entry } = {}) {
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(String(id))) throw Object.assign(new Error('法典编号无效。'), { status: 400 });
+  if (entry !== undefined && !validCodexEntryKey(entry)) {
+    throw Object.assign(new Error('法典条目标识无效。'), { status: 400 });
+  }
   const data = await loadCodex(id);
+  if (entry !== undefined) {
+    const item = findCodexEntry(data, entry);
+    if (!item) throw Object.assign(new Error('该条目已不在这部法典中。'), { status: 404 });
+    return { entry: item, meta: data.meta };
+  }
   return queryCodexData(data, { path: rawPath, q, offset, limit });
 }
 
 const __test = { imageUrl, slimEntry, allowedUrl, parseCodexParams, reset() { indexCache = null; memory.clear(); } };
 
-return { codexIndex, listCodexes, queryCodex, __test };
+return { codexIndex, listCodexes, queryCodex, clearCache, __test };
 }

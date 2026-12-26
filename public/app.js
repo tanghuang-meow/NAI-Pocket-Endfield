@@ -1,4 +1,9 @@
 import { readDownloadPreferences, writeDownloadPreferences, saveGalleryImages } from './download-preferences.js';
+import { createMaterialLibrary } from './material-library.js';
+import { mergeMaterialReferences } from './material-editor.js';
+import { validVibeKey } from './vibe-format.js';
+import { createImageComparison } from './image-compare-panel.js';
+import { applyComparisonSelection } from './image-compare.js';
 import { installImageViewer } from './image-viewer.js';
 import { tagDragEdgeSpeed, tagDragScrollStep } from './tag-drag-scroll.js';
 import {
@@ -13,6 +18,12 @@ import {
 } from './prompt-utils.js?v=1.9.48';
 import { needsTagMeaning, fillTagMeanings } from './tag-translation-batch.js?v=1.9.48';
 import { parseNaiImport, parsePromptTagsRobust, overlayImportOntoEditor } from './nai-import.js?v=1.9.48';
+import { createWorkspaceLibrary, creationDialog } from './workspace-library.js';
+import { selectiveFields, mergeSelectiveState } from './selective-import.js';
+import { openSelectiveImport, cleanedImageCopy } from './selective-import-panel.js';
+import { openPortableBackupPanel } from './portable-backup-panel.js';
+import { createInspirationLibrary } from './inspiration-library.js';
+import { applyInspirationsToState } from './inspiration-state.js';
 import { canonicalAdvancedParameterKey, filterAdvancedOverrides, isNonAdvancedParameterKey } from './parameter-semantics.js?v=1.9.48';
 import { repairImportedPrompt } from './import-repair.js?v=1.9.48';
 import { normalizeProviderId, isOfficialProvider } from './provider-route.js?v=1.9.48';
@@ -32,9 +43,11 @@ import { confirmAction, promptText } from './confirm-sheet.js?v=1.9.48';
 import { createTaggerPanel } from './tagger-panel.js?v=1.9.48';
 import { createCodexPanel } from './codex-panel.js?v=1.9.48';
 import { createReferenceHub } from './booru-panel.js';
+import { createGalleryFoldersUI } from './gallery-folders.js';
+import { encodeGalleryCursor } from './gallery-utils.js';
 import { booruKey } from './booru-core.js';
 import { createDefaultGenerationState, GENERATION_GROUP_KEYS, DEFAULT_ENHANCE_UPSCALE_FACTOR } from './generation-state.js?v=1.9.48';
-import { characterLimitForModel as sharedCharacterLimit, isV5GenerationModel, supportsPreciseReference as sharedPreciseReference, preciseStrengthMax, supportsReferenceFidelity, supportsOutfitReference, preciseReferenceWhileInpainting, preciseReferenceKind, preciseReferenceSameOutfit, preciseReferenceType, preciseReferenceTypeFor, PRECISE_REFERENCE_TYPES, supportsVibeTransfer as sharedVibeTransfer, supportsCharacterPrompt, DEFAULT_NAI_MODEL, DEFAULT_CHARACTER_LIMIT, modelDisplayName } from './model-utils.js?v=1.9.48';
+import { characterLimitForModel as sharedCharacterLimit, isV5GenerationModel, supportsPreciseReference as sharedPreciseReference, preciseStrengthMax, supportsReferenceFidelity, supportsOutfitReference, preciseReferenceWhileInpainting, preciseReferenceKind, preciseReferenceSameOutfit, preciseReferenceType, preciseReferenceTypeFor, PRECISE_REFERENCE_TYPES, supportsVibeTransfer as sharedVibeTransfer, supportsCharacterPrompt, DEFAULT_NAI_MODEL, DEFAULT_CHARACTER_LIMIT, modelDisplayName, NAI_MODEL_IDS } from './model-utils.js?v=1.9.48';
 
 const GROUP_LABELS_BY_KEY = {
   scene: '场景',
@@ -261,6 +274,7 @@ let galleryHasMore = false;
 let galleryFilterTimer = 0;
 let artistRefreshAfterCompletion = 0;
 let galleryNewImageCount = 0;
+let pendingGalleryOverflow=false;
 let galleryCompletionCursor = '';
 let pendingGallerySnapshotCursor = '';
 const pendingGalleryImages = new Map();
@@ -269,6 +283,7 @@ let galleryFilterUntil = 0;
 // Which list the gallery is showing: 'gallery' for deliberate work, 'rotation' for
 // artist-rotation samples. They are never mixed.
 let galleryScope = 'gallery';
+let galleryFoldersUI = null;
 let galleryMasonryColumns = [];
 let galleryMasonryColumnCount = 0;
 let galleryEpoch = 0;
@@ -291,6 +306,10 @@ let serverMaxStormSize = 1000;
 const expandedJobLogs = new Set();
 const jobLogCache = new Map();
 let directPromptEdited = false;
+// Legacy versions could store two conflicting drafts. Keep both until the user chooses.
+let pendingPromptConflict = null;
+let resolvingPromptConflict = false;
+let textEditBaseline = null;
 let editingTagRef = null;
 let translationDraft = null;
 let enqueueBusy = false;
@@ -316,6 +335,7 @@ let semanticLastRecommendationKind = '';
 let semanticRecommendationTimer = null;
   let currentInspection = null;
 let currentInspectionObjectUrl = '';
+let currentInspectionFile = null;
 let inspectBusy = false;
 let restoreBusy = false;
 let inspectStatusTimer = 0;
@@ -536,9 +556,10 @@ function unverifiedArtistTags() {
 }
 
 // Appended to an import / restore message (one message, one place).
-function withArtistCheckNote(message) {
+function withArtistCheckNote(message, compact = false) {
   const names = unverifiedArtistTags();
   if (!names.length) return message;
+  if (compact) return `${message}；${names.length} 个画师标签待核实，可点标签查看建议。`;
   const list = names.slice(0, 3).join('、') + (names.length > 3 ? ' 等' : '');
   return `${String(message).replace(/[。.]\s*$/, '')}；${names.length} 个画师 Tag 未核实（${list}），点橙色标记查看建议。`;
 }
@@ -788,6 +809,7 @@ function ensureArtistLibrary() {
     captureRotationState: async () => withoutGenerationRoute(await prepareGenerationState(serializeState())),
     rotationRoute: () => currentGenerationRoute(),
     addArtist: name => authContext.role === 'owner' && addSemanticArtist({ artist: name }),
+    saveInspiration: inspirationLibrary ? artist=>inspirationLibrary.edit({name:artist,category:'画风',target:'style',tags:[`artist:${artist}`]}) : null,
     previewArtist: name => {
       const button = document.createElement('button');
       button.dataset.artistPreview = `artist:${name}`;
@@ -992,21 +1014,6 @@ function addSemanticArtist(item, { quiet = false } = {}) {
   const artist = String(item?.artist || '').trim();
   if (!artist) return false;
   const text = `artist:${normalizeDanbooruTagForNai(artist)}`;
-  if (directPromptEdited) {
-    const raw = els.promptPreview.value;
-    if (tokenizePrompt(raw).some(token => normalizeArtistIdentity(parseTagToken(token).text) === normalizeArtistIdentity(artist))) {
-      if (!quiet) toast(`${text} 已在 Prompt 中，没有重复添加。`);
-      return false;
-    }
-    const existing = raw.trimEnd();
-    const prompt = `${existing}${existing ? /,$/.test(existing) ? ' ' : ', ' : ''}${text}`;
-    els.promptPreview.value = prompt;
-    appState.prompt = prompt;
-    autoGrowTextarea(els.promptPreview);
-    syncV5PromptBudget(prompt);
-    if (!quiet) toast(`已加入 Prompt：${text}`, 'success');
-    return true;
-  }
   const added = addTag('style', { ...parseTagToken(text), text, exactText: text }, 1, true, '画师', { render: false, translate: false });
   if (!added) {
     if (!quiet) toast(`${text} 已在画风中，没有重复添加。`);
@@ -1649,22 +1656,25 @@ function placeToastHost() {
   host.style.setProperty('--toast-top', `${Math.max(10, Math.round(bottom) + 8)}px`);
 }
 
-// The same message again restarts its timer instead of stacking a copy, and at most three messages
-// stay on screen (oldest go first), so quick repeated actions never wall off the page. The update
+// Repeated messages refresh their timer. Only one passive message plus a pending undo is shown.
+// Keep the undo visible even if a different operation completes. The update
 // prompts (site banner, app update toast) live in the same host but are not messages and are never evicted.
-const TOAST_LIMIT = 3;
-function toast(message, type = '', { action = null } = {}) {
+const TOAST_LIMIT = 1; // one passive message; an actionable undo remains separate
+function toast(message, type = '', { action = null, group = '' } = {}) {
   placeToastHost();
   const host = $('#toastHost');
   const messages = () => [...host.querySelectorAll('.toast:not(.update-banner):not(.native-update-toast)')];
-  let node = messages().find(item => item.textContent === message && item.dataset.type === type);
+  let node = messages().find(item => group ? item.dataset.group === group : !item.dataset.group && item.textContent === message && item.dataset.type === type);
   if (node) clearTimeout(node.toastTimer);
   else {
     node = document.createElement('div');
     node.className = `toast ${type}`;
     node.dataset.type = type;
-    node.textContent = message;
   }
+  node.textContent = message;
+  if (group) node.dataset.group = group;
+  node.dataset.type = type; node.className = `toast ${type}`;
+  node.setAttribute('role', type === 'error' ? 'alert' : 'status');
   if (action) {
     node.classList.add('has-action');
     const run = document.createElement('button');
@@ -1673,14 +1683,22 @@ function toast(message, type = '', { action = null } = {}) {
     node.querySelector('.toast-action')?.remove(); node.append(run);
   }
   host.append(node);
-  const stack = messages();
+  const stack = messages().filter(item => !item.classList.contains('has-action'));
   for (const old of stack.slice(0, Math.max(0, stack.length - TOAST_LIMIT))) { clearTimeout(old.toastTimer); old.remove(); }
-  node.toastTimer = setTimeout(() => node.remove(), action ? 7000 : 4200);
+  node.toastTimer = setTimeout(() => node.remove(), action ? 7000 : 3000);
+  return node;
 }
 
 // 回收站 (1.8.4): deleted pictures wait 24 hours. The list response says whether this backend has a bin;
 // only then does a delete skip its confirmation, because only then can it be undone.
-let galleryTrashSupported = false, galleryTrashCount = 0;
+const enhancedGallery=globalThis.NAI_RUNTIME?.galleryEnhancements===true;
+const galleryFacetKeys=['model','role','artist','positive'];
+const galleryFacets={model:'',role:'',artist:'',positive:'',unfavorited:false};
+const galleryModelKey = 'nai-pocket-gallery-model-filter';
+if (enhancedGallery) {
+  try { galleryFacets.model = (localStorage.getItem(galleryModelKey) || '').trim().slice(0, 160); } catch {}
+}
+let galleryTrashSupported = false, galleryTrashCount = 0, galleryTrashDays=1;
 function noteGalleryTrash(data) {
   if (typeof data?.trash === 'boolean') galleryTrashSupported = data.trash;
   if (Number.isFinite(Number(data?.trashCount))) galleryTrashCount = Number(data.trashCount);
@@ -1688,47 +1706,95 @@ function noteGalleryTrash(data) {
 }
 function renderGalleryTrashButton() {
   const tab = $('#galleryScopeTrash'); if (!tab) return;
-  tab.hidden = !galleryTrashSupported || authContext.role !== 'owner' || (!galleryTrashCount && galleryScope !== 'trash');
+  tab.hidden = !galleryTrashSupported || authContext.role !== 'owner' || (!enhancedGallery && !galleryTrashCount && galleryScope !== 'trash');
   tab.textContent = galleryTrashCount ? `回收站 ${galleryTrashCount > 99 ? '99+' : galleryTrashCount}` : '回收站';
 }
 async function confirmGalleryDelete(message) {
   return galleryTrashSupported || confirmAction(message, { confirmLabel: '删除', danger: true });
 }
-function trashedToast(ids, prefix = '') {
-  const count = ids.length;
-  toast(`${prefix}${count > 1 ? `${count} 张图片` : '图片'}已移到回收站，24 小时内可恢复。`, 'success', { action: { label: '撤销', run: () => restoreTrashedImages(ids) } });
+let trashNotice = null;
+function trashedToast(ids) {
+  if (!ids.length) return;
+  const combined = new Set(trashNotice?.node?.isConnected ? trashNotice.ids : []);
+  for (const id of ids) combined.add(id);
+  const notice = { ids: combined, node: null };
+  notice.node = toast(`已移入回收站 ${combined.size} 张`, 'success', { group: 'gallery-trash', action: { label: '撤销', run: () => {
+    if (trashNotice === notice) trashNotice = null;
+    restoreTrashedImages([...combined]);
+  } } });
+  trashNotice = notice;
 }
 async function restoreTrashedImages(ids) {
   try {
-    const result = await api('/api/images/trash/restore', { method: 'POST', body: { ids } });
-    galleryTrashCount = Number(result.trashCount) || 0; renderGalleryTrashButton();
-    if (result.latestImage !== undefined) renderQuickLatest(result.latestImage || null);
-    if (galleryScope === 'trash') await renderTrashView(); else await resetGallery();
-    toast(`已恢复 ${result.restored.length} 张图片。`, 'success');
-    return result;
+    const restored = [];
+    let result, failure;
+    for (const chunk of chunkValues([...new Set(ids)], 200)) {
+      try { result = await api('/api/images/trash/restore', { method: 'POST', body: { ids: chunk } }); restored.push(...result.restored); }
+      catch (error) { failure = error; break; }
+    }
+    if (result) {
+      galleryTrashCount = Number(result.trashCount) || 0; renderGalleryTrashButton();
+      if (result.latestImage !== undefined) renderQuickLatest(result.latestImage || null);
+      if (galleryScope === 'trash') await renderTrashView(); else await resetGallery();
+    }
+    if (trashNotice?.node?.isConnected) {
+      const remaining = [...trashNotice.ids].filter(id => !restored.includes(id));
+      clearTimeout(trashNotice.node.toastTimer); trashNotice.node.remove(); trashNotice = null;
+      if (remaining.length) trashedToast(remaining);
+    }
+    if (failure) throw new Error(`已恢复 ${restored.length} 张，${failure.message}`);
+    toast(`已恢复 ${restored.length} 张图片`, 'success');
+    return { ...result, restored };
   } catch (error) { toast(`恢复失败：${error.message}`, 'error'); return null; }
 }
 // The 回收站 view: trashed pictures in the normal grid, newest deletion first, each with 恢复 /
 // 彻底删除; 全部恢复 / 清空 sit in the bar above. Search, time filters and batch modes do not apply.
-let trashViewEpoch = 0;
+let trashViewEpoch = 0, galleryTrashOffset=0;
+const TRASH_PAGE_SIZE=60;
 async function renderTrashView() {
   const epoch = ++trashViewEpoch, grid = els.galleryGrid;
-  let images = [];
-  try { images = (await api('/api/images/trash')).images || []; }
+  let data;
+  try { data = await api(enhancedGallery?`/api/images/trash?offset=${galleryTrashOffset}&limit=${TRASH_PAGE_SIZE}`:'/api/images/trash'); }
   catch (error) { if (epoch === trashViewEpoch) { grid.textContent = `读取回收站失败：${error.message}`; } return; }
   if (epoch !== trashViewEpoch || galleryScope !== 'trash') return;
-  galleryTrashCount = images.length; renderGalleryTrashButton();
-  const left = image => { const hours = Math.max(0, (image.expiresAt - Date.now()) / 3600000); return hours >= 1 ? `还剩 ${Math.ceil(hours)} 小时` : `还剩 ${Math.max(1, Math.round(hours * 60))} 分钟`; };
-  $('#galleryTrashRestoreAll').disabled = $('#galleryTrashEmpty').disabled = !images.length;
-  $('#galleryTrashRestoreAll').onclick = async () => { $('#galleryTrashRestoreAll').disabled = true; await restoreTrashedImages(images.map(image => image.id)); };
+  const images=data.images||[];
+  galleryTrashOffset=Number(data.offset)||0;
+  galleryTrashCount = Number(data.trashCount??images.length); renderGalleryTrashButton();
+  galleryTrashDays=Number(data.days)||1;
+  const label=days=>days===1?'24 小时':`${days} 天`;
+  $('#galleryTrashPolicy').textContent=`删除后保留 ${label(galleryTrashDays)}，从删除时间起算。到期后自动彻底删除，包括关联的画师生成例图。`;
+  const policy=$('#galleryTrashDays');
+  policy.value=String(galleryTrashDays);
+  const left = image => {
+    const hours=(image.expiresAt-Date.now())/3600000;
+    if(hours<=0)return '已到期，等待自动清理';
+    if(hours>=24)return `还剩 ${Math.ceil(hours/24)} 天`;
+    return hours>=1?`还剩 ${Math.ceil(hours)} 小时`:`还剩 ${Math.max(1,Math.ceil(hours*60))} 分钟`;
+  };
+  $('#galleryTrashRestoreAll').disabled = $('#galleryTrashEmpty').disabled = !galleryTrashCount;
+  $('#galleryTrashRestoreAll').onclick = async () => {
+    $('#galleryTrashRestoreAll').disabled = true;
+    if(!enhancedGallery)return restoreTrashedImages(images.map(image => image.id));
+    try{
+      const result=await api('/api/images/trash/restore',{method:'POST',body:{all:true}});
+      renderQuickLatest(result.latestImage||null);
+      toast(`已恢复 ${result.restoredCount} 张图片`,'success');
+    }catch(error){toast(error.message,'error');}
+    await renderTrashView();
+  };
   $('#galleryTrashEmpty').onclick = async () => {
-    if (!(await confirmAction(`彻底删除回收站里的 ${images.length} 张图片？之后无法恢复。`, { confirmLabel: '清空', danger: true }))) return;
+    if (!(await confirmAction(`彻底删除回收站里的 ${galleryTrashCount} 张图片？之后无法恢复。`, { confirmLabel: '清空', danger: true }))) return;
     $('#galleryTrashEmpty').disabled = true;
     try { const result = await api('/api/images/trash/purge', { method: 'POST', body: { all: true } }); noteGalleryExamplesDeleted(result); toast('回收站已清空。', 'success'); }
     catch (error) { toast(`清空失败：${error.message}`, 'error'); }
     await renderTrashView();
   };
   els.loadMoreButton.classList.add('hidden');
+  $('#loadEarlierGallery')?.classList.add('hidden');
+  $('#galleryTrashPager')?.classList.toggle('hidden',!enhancedGallery||!data.hasMore&&!galleryTrashOffset);
+  $('#galleryTrashPage').textContent=`${galleryTrashOffset+1}–${galleryTrashOffset+images.length} / ${galleryTrashCount}`;
+  $('#galleryTrashPrevious').disabled=!galleryTrashOffset;
+  $('#galleryTrashNext').disabled=!data.hasMore;
   if (els.galleryResultSummary) els.galleryResultSummary.textContent = images.length ? `回收站 ${images.length} 张` : '回收站是空的';
   grid.classList.toggle('empty-state', !images.length);
   if (!images.length) { grid.textContent = '回收站是空的。'; return; }
@@ -2002,6 +2068,79 @@ function globalPromptText() {
     .join(', ');
 }
 
+// Reconcile a text edit into the existing cards rather than rebuilding the whole editor.
+// Existing tag identity determines its section; only newly typed global tags use classification.
+function reconcilePromptTagList(raw, existing) {
+  const available = existing.filter(tag => tag.enabled !== false);
+  const used = new Set();
+  const tokens = tokenizePrompt(raw);
+  const tags = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const bundle = available.find(tag => {
+      if (!tag.bundle || used.has(tag)) return false;
+      const parts = tokenizePrompt(formatTag(tag));
+      return parts.length > 1 && parts.every((part, offset) => tokens[i + offset] === part);
+    });
+    if (bundle) {
+      used.add(bundle); tags.push({ ...bundle, originalOrder: tags.length });
+      i += tokenizePrompt(formatTag(bundle)).length - 1;
+      continue;
+    }
+    const token = tokens[i];
+    const parsed = parseTagToken(token, { preserveRaw: true });
+    if (!parsed.text) continue;
+    const matches = available.filter(tag => !used.has(tag) && tag.text === parsed.text);
+    const old = matches.find(tag => formatTag(tag) === token) || matches[0];
+    if (old) used.add(old);
+    tags.push({ ...hydrateTag({ ...old, ...parsed, id: old?.id, translation: old?.translation || translationCache.get(parsed.text.toLowerCase()) || '', bundle: old?.bundle || parsed.bundle }), originalOrder: tags.length });
+  }
+  return [...tags, ...existing.filter(tag => tag.enabled === false)];
+}
+function synchronizeTextPrompt(raw, { render = true } = {}) {
+  const parsed = parseStructuredPrompt(raw);
+  const oldGroups = textEditBaseline?.groups || appState.groups;
+  const previousGlobal = GROUP_DEFS.flatMap(([key]) => oldGroups[key] || []);
+  const previousGroups = new Map(GROUP_DEFS.flatMap(([key]) => (oldGroups[key] || []).map(tag => [tag.id, key])));
+  const nextGroups = Object.fromEntries(GROUP_DEFS.map(([key]) => [key, []]));
+  for (const tag of reconcilePromptTagList(parsed.globalPrompt, previousGlobal)) {
+    const key = previousGroups.get(tag.id) || classifyTag(tag.text);
+    nextGroups[key].push(tag);
+  }
+  appState.groups = nextGroups;
+  // Text order is explicit. Keep the original order even when the visible groups differ.
+  appState.promptOrderMode = 'original';
+  const previousCharacters = textEditBaseline?.characters || appState.characters;
+  const visible = previousCharacters.filter(ch => ch.enabled !== false);
+  const replacements = new Map(), additions = [];
+  for (const item of parsed.characters.slice(0, characterLimitForModel(appState.model))) {
+    const old = visible[item.number - 1];
+    const next = createCharacter({ ...old, name: item.name,
+      promptTags: reconcilePromptTagList(item.promptRaw, old?.promptTags || []),
+      ucTags: reconcilePromptTagList(item.ucRaw, old?.ucTags || []) });
+    if (old) replacements.set(old.id, next); else additions.push(next);
+  }
+  appState.characters = [...previousCharacters.flatMap(ch => {
+    if (ch.enabled === false) return [ch];
+    if (replacements.has(ch.id)) return [replacements.get(ch.id)];
+    // A blank slot has no text block; retain it (and its position) for later editing.
+    if (!ch.name && !compileTagList(ch.promptTags) && !compileTagList(ch.ucTags)) return [ch];
+    return [];
+  }), ...additions];
+  // The negative prompt has its own editor. Only an explicit Global UC section changes it.
+  if (/^(?:Global|Base|全局)\s*(?:UC|负面)\s*[:：]/im.test(raw)) {
+    els.negativePrompt.value = parsed.globalUc;
+    appState.negativePrompt = parsed.globalUc;
+    ucChipState.source = null;
+  }
+  appState.prompt = parsed.globalPrompt;
+  if (render) {
+    for (const [key] of GROUP_DEFS) if (nextGroups[key].length) openTagGroups.add(key);
+    renderTagGroups(); renderCharacters();
+    if (editMode.side === 'negative' && !editMode.text) renderUcChips();
+    updateEditorModuleCounts();
+  }
+  return parsed;
+}
 function combinedPromptText() {
   const sections = [];
   appState.characters.filter(ch => ch.enabled !== false).forEach((ch, index) => {
@@ -2153,9 +2292,10 @@ function updatePromptModeHint() {
   // The order is shown by the 顺序 switch; the title chip only flags hand-edited text, and only then
   // is 按卡片重写文本 offered (otherwise the text already is the cards).
   hint.hidden = !directPromptEdited;
-  const sync = $('#syncPromptButton'); if (sync) sync.hidden = !directPromptEdited;
+  const sync = $('#syncPromptButton'); if (sync) { sync.hidden = !pendingPromptConflict; sync.textContent = '选择旧版提示词'; }
+  els.promptPreview.readOnly = Boolean(pendingPromptConflict);
   if (directPromptEdited) {
-    hint.textContent = '已手动修改';
+    hint.textContent = pendingPromptConflict ? '旧版待同步' : '已同步卡片';
     hint.dataset.mode = 'direct';
   } else if (appState.promptOrderMode === 'original') {
     hint.textContent = '保持顺序';
@@ -2203,18 +2343,14 @@ function syncV5PromptBudget(value = els.promptPreview?.value || appState.prompt 
 }
 
 function compilePromptToPreview(force = false) {
+  if (pendingPromptConflict) { updatePromptModeHint(); return els.promptPreview.value; }
   captureTagHistory();
   scheduleDraftSave();
   const prompt = combinedPromptText();
-  if (directPromptEdited && !force) {
-    updatePromptModeHint();
-    syncV5PromptBudget(els.promptPreview.value);
-    updatePromptMeter();
-    return prompt;
-  }
   appState.prompt = prompt;
   els.promptPreview.value = prompt;
   directPromptEdited = false;
+  textEditBaseline = null;
   updatePromptModeHint();
   autoGrowTextarea(els.promptPreview);
   syncV5PromptBudget(prompt);
@@ -3116,11 +3252,7 @@ function addCharacter(initial = {}) {
 }
 
 function updatePromptPreviewFromStructure() {
-  if (directPromptEdited) return;
-  appState.prompt = combinedPromptText();
-  els.promptPreview.value = appState.prompt;
-  updatePromptModeHint();
-  autoGrowTextarea(els.promptPreview);
+  compilePromptToPreview();
 }
 
 function adjustTagWeight(tag, direction, card) {
@@ -3528,6 +3660,7 @@ function renderTagBatchActions(entries) {
     <div class="tag-batch-tools">
       <label class="tag-batch-move"><span>移动到</span><select data-tag-batch="move" aria-label="批量移动到" ${entries.length ? '' : 'disabled'}><option value="">选择目标区域…</option>${tagMoveOptions()}</select></label>
       <button type="button" data-tag-batch="delete" ${entries.length ? '' : 'disabled'}>删除所选</button>
+      ${inspirationLibrary ? `<button type="button" data-tag-batch="inspiration" ${entries.length?'':'disabled'}>收藏所选</button>` : ''}
     </div>
     ${entries.length ? '' : '<p>点选 Tag；可切换分区继续选择，再一起移动。</p>'}`;
 }
@@ -3620,6 +3753,7 @@ function renderTagDock() {
     <div class="tag-dock-toolbar" ${tagDockMoreOpen ? '' : 'hidden'}>
       <label class="tag-dock-tool tag-dock-move">${dockIcon(DOCK_ICONS.move)}<small>移动</small><select data-dock="move" aria-label="移动到"><option value="">移动到…</option>${tagMoveOptions()}</select></label>
       ${tool('copy', 'copy', '复制')}
+      ${inspirationLibrary ? tool('inspiration','copy','收藏灵感') : ''}
       ${tool('multi', 'multi', '多选', `aria-pressed="${tagMultiSelect}"`)}
       ${single ? artistJumpLinkHtml(single.tag.text, 'tag-dock-tool tag-artist-jump', artistTarget) : ''}
       ${tool('retranslate', 'retranslate', '重新翻译')}
@@ -3824,6 +3958,7 @@ function handleTagDockClick(event) {
     return openTagEditor(ref.scope === 'character' ? { scope: 'character', characterId: ref.characterId, kind: ref.kind, id: ref.id } : { scope: 'global', groupKey: ref.groupKey, id: ref.id });
   }
   if (action === 'copy') return copySelectedTags();
+  if (action === 'inspiration') return collectSelectedInspiration();
   if (action === 'retranslate') return retranslateSelectedTags();
   if (action === 'toggle') return toggleSelectedTags();
   if (action === 'delete') return deleteSelectedTags();
@@ -3860,7 +3995,7 @@ const tagHistory = { undo: [], redo: [], last: '', at: 0, restoring: false, merg
 const characterArchive = new Map();
 function tagStateSnapshot() {
   for (const ch of appState.characters) characterArchive.set(ch.id, { name: ch.name, centers: ch.centers, enabled: ch.enabled });
-  return JSON.stringify({ groups: appState.groups, negativePrompt: els.negativePrompt?.value || '', characters: appState.characters.map(ch => ({ id: ch.id, promptTags: ch.promptTags, ucTags: ch.ucTags })) });
+  return JSON.stringify({ groups: appState.groups, promptOrderMode: appState.promptOrderMode, negativePrompt: els.negativePrompt?.value || '', characters: appState.characters.map(ch => ({ id: ch.id, name: ch.name, enabled: ch.enabled, centers: ch.centers, promptTags: ch.promptTags, ucTags: ch.ucTags })) });
 }
 
 // Adding or removing a character is its own undo step.
@@ -3921,6 +4056,7 @@ function stepTagHistory(direction) {
   appState.characters = target.characters.map(saved => findCharacter(saved.id)
     || createCharacter({ ...characterArchive.get(saved.id), id: saved.id, promptTags: saved.promptTags, ucTags: saved.ucTags }));
   appState.groups = target.groups;
+  appState.promptOrderMode = target.promptOrderMode === 'original' ? 'original' : 'grouped';
   if (typeof target.negativePrompt === 'string' && target.negativePrompt !== els.negativePrompt.value) {
     els.negativePrompt.value = target.negativePrompt;
     appState.negativePrompt = target.negativePrompt;
@@ -3930,6 +4066,9 @@ function stepTagHistory(direction) {
     const character = findCharacter(saved.id);
     character.promptTags = saved.promptTags;
     character.ucTags = saved.ucTags;
+    if (typeof saved.name === 'string') character.name = saved.name;
+    if (typeof saved.enabled === 'boolean') character.enabled = saved.enabled;
+    if (saved.centers) character.centers = saved.centers;
   }
   tagHistory.restoring = true;
   try { refreshTagEditor(); }
@@ -4035,6 +4174,8 @@ function applyEditMode() {
 }
 
 function setEditMode(patch) {
+  if (pendingPromptConflict && (patch.text === false || patch.side === 'negative')) { resolvePromptConflict(); return; }
+  if (directPromptEdited && (patch.text === false || patch.side === 'negative')) compilePromptToPreview(true);
   if (patch.text === true && tagMultiSelect) clearTagSelection();
   Object.assign(editMode, patch);
   applyEditMode();
@@ -4069,7 +4210,7 @@ function updateWorkflowRows() {
   });
   const referenceState = (kind, list) => {
     const button = document.querySelector(`[data-reference-mode="${kind}"]`);
-    if (reference === kind) return `${list.filter(item => item?.image).length} 张`;
+    if (reference === kind) return `${list.filter(item => item?.image || item?.vibeKey).length} 张`;
     return button?.disabled ? '当前模型不可用' : '未启用';
   };
   $('#wfVibeState').textContent = referenceState('vibe', appState.referenceControl?.vibes || []);
@@ -4739,6 +4880,7 @@ const codexEditor = {
         if (!result.created) renderCharacters();
         created = result.created;
       }
+      compilePromptToPreview();
     });
     return { count, created, hadCharacters };
   },
@@ -4752,13 +4894,12 @@ const codexEditor = {
   // 反推's artist buttons read the editor: is this artist in 画风 now; take it out again (one undo step).
   hasArtist(name) {
     const key = normalizeArtistIdentity(name);
-    if (directPromptEdited) return tokenizePrompt(els.promptPreview.value).some(token => normalizeArtistIdentity(parseTagToken(token).text) === key);
     return (appState.groups.style || []).some(tag => normalizeArtistIdentity(tag.text) === key);
   },
   removeArtist(name) {
     const key = normalizeArtistIdentity(name);
     const list = appState.groups.style || [];
-    const index = directPromptEdited ? -1 : list.findIndex(tag => normalizeArtistIdentity(tag.text) === key);
+    const index = list.findIndex(tag => normalizeArtistIdentity(tag.text) === key);
     if (index < 0) return false;
     list.splice(index, 1);
     refreshTagEditor();
@@ -4832,8 +4973,81 @@ const codexPanel = createCodexPanel({
   tags: { parse: codexTags, key: codexTagKey, format: formatTag, formatWeight: formatTagWeight, hasCjk },
   editor: codexEditor
 });
-const referenceHub = createReferenceHub({ api, toast, codex: codexPanel, editor: {
-  open: () => switchTabTo('editor'),
+const imageComparison = createImageComparison({fetchImage:fetchImageDetail,toast,editor:{
+  open:()=>switchTabTo('editor'),
+  previous:null,
+  canUndo(){return Boolean(this.previous);},
+  async apply(items,group){
+    if(maskDirty)throw new Error('当前重绘有未保存的 Mask，请先保存后再应用。');
+    const previous=serializeState(),next=applyComparisonSelection(previous,items,group,{newId:uid});
+    if(next.characters.length>characterLimitForModel(next.model))throw new Error('所选模型的角色槽位不足，请先整理角色列表。');
+    // Verify the editor can actually retain the selected scalar values before saving.
+    try{
+      hydrateState(next,{preserveEmptyCharacters:true});
+      const actual=serializeState();
+      for(const item of items.filter(x=>x.kind==='parameter')){
+        const value=item.path.split('.').reduce((obj,key)=>obj?.[key],actual);
+        if(value!==item.value)throw new Error(`当前编辑器不支持此参数值：${item.path} = ${item.value}`);
+      }
+      this.previous={state:previous,applied:JSON.stringify(actual)};saveDraftNow();
+    }catch(error){hydrateState(previous,{preserveEmptyCharacters:true});saveDraftNow();throw error;}
+  },
+  async undo(){
+    if(!this.previous)return false;
+    if(maskDirty)throw new Error('当前有未保存的 Mask，无法撤销。');
+    if(JSON.stringify(serializeState())!==this.previous.applied&&!await confirmAction('应用后还有其他编辑。撤销会恢复应用前的整份编辑器，确定继续？',{confirmLabel:'恢复之前的状态'}))return false;
+    hydrateState(this.previous.state,{preserveEmptyCharacters:true});this.previous=null;saveDraftNow();return true;
+  }
+}});
+const materialLibrary = createMaterialLibrary({api,toast,editor:{
+  model:()=>$('#model')?.value||appState.model,
+  open:()=>switchTabTo('editor'),
+  pick:kind=>openImagePicker({kind:'material',materialKind:kind}),
+  references:kind=>(appState.referenceControl[kind==='vibe'?'vibes':'precise']||[]).filter(x=>x.image||x.vibeKey)
+    .map(x=>({image:x.image,vibeKey:x.vibeKey,params:{...x,model:$('#model')?.value||appState.model}})),
+  async apply(kind,items){
+    const next=mergeMaterialReferences(serializeState(),kind,items);
+    const current=appState.referenceControl.mode;
+    if(current!=='none'&&current!==kind&&!await confirmAction('Vibe 和精确参考不能同时启用。切换后原参考会保留在编辑器中，可随时切回。',{title:'切换参考方式',confirmLabel:'切换并添加'}))return false;
+    appState.referenceControl=next;$('.image-workflow-panel')?.classList.add(`wf-open-${kind}`);renderImageWorkflow();saveDraftNow();
+  }
+}});
+const inspirationLibrary=globalThis.NAI_RUNTIME?.native ? createInspirationLibrary({
+  api,toast,confirm:confirmAction,ask:promptText,
+  editor:{
+    open:()=>switchTabTo('editor'),
+    targets:()=>[
+      ...GROUP_DEFS.map(([key,label])=>[key,`全局 · ${label}`]),
+      ['negative','全局负面'],
+      ...appState.characters.flatMap((character,index)=>['prompt','uc'].map(side=>[`character:${character.id}:${side}`,`角色 ${index+1}${character.name?` · ${character.name}`:''} · ${side==='prompt'?'正面':'负面'}`]))
+    ],
+    apply(items,options) {
+      const next=applyInspirationsToState(serializeState(),items,{...options,newId:uid});
+      if(!next.added)return 0;
+      asOneHistoryStep(()=>{
+        appState.groups=next.groups;
+        appState.characters=next.characters;
+        appState.negativePrompt=next.negativePrompt;
+        els.negativePrompt.value=next.negativePrompt;
+        ucChipState.source=null;
+        if(options.target in GROUP_LABELS)openTagGroups.add(options.target);
+        clearTagSelection();refreshTagEditor();compilePromptToPreview(true);
+      });
+      saveDraftNow();return next.added;
+    }
+  }
+}) : null;
+function collectSelectedInspiration() {
+  const entries=selectedTagEntries();
+  if(!entries.length||!inspirationLibrary)return;
+  const ref=entries[0].ref, target=ref.scope==='uc'?'negative':ref.scope==='character'?`character:${ref.kind==='uc'?'uc':'prompt'}`:ref.groupKey;
+  inspirationLibrary.edit({target,category:GROUP_LABELS[target]||'其他',tags:entries.map(item=>item.tag)});
+}
+const referenceHub = createReferenceHub({ api, toast, codex: codexPanel, materials:materialLibrary,
+  openInspiration: inspirationLibrary?.open,
+  editor: {
+  open: () => { setEditMode({ side: 'positive', text: false }); switchTabTo('editor'); },
+  defaultTarget: () => appState.characters[0] ? `character:${appState.characters[0].id}` : 'misc',
   targets: () => [
     ...GROUP_DEFS.map(([key, label]) => [key, `全局 · ${label}`]),
     ['negative', '负面提示词'],
@@ -4842,9 +5056,8 @@ const referenceHub = createReferenceHub({ api, toast, codex: codexPanel, editor:
   import(items, { target, replace }) {
     const character = target.startsWith('character:') ? appState.characters.find(x => x.id === target.slice(10)) : null;
     if (!(target in GROUP_LABELS) && target !== 'negative' && !character) throw new Error('这个导入位置已不存在，请重新打开图片。');
-    // Do not reinterpret text mode behind the user's back: synchronize it using
-    // the same editor restore path before adding a new undoable operation.
-    if (directPromptEdited) throw new Error('请先在编辑器将文本提示词转回标签模式，再导入画廊标签。');
+    // Text edits already update the same structured cards; no manual conversion is needed.
+    if (pendingPromptConflict) throw new Error('请先处理旧版提示词冲突。');
     let count = 0;
     asOneHistoryStep(() => {
       const current = target === 'negative' ? ucChipTags() : character ? character.promptTags : appState.groups[target];
@@ -4855,7 +5068,7 @@ const referenceHub = createReferenceHub({ api, toast, codex: codexPanel, editor:
         if (have.has(key)) continue;
         have.add(key);
         const text = item.category === 'artist' && target === 'style' ? `artist:${item.text}` : item.text;
-        next.push(hydrateTag({ text, weight: 1, enabled: true, id: uid() })); count++;
+        next.push(hydrateTag({ text, translation: item.translation || '', weight: 1, enabled: true, id: uid() })); count++;
       }
       clearTagSelection();
       if (target === 'negative') { ucChipState.tags = next; commitUcChips(); if (editMode.side === 'negative') renderUcChips(); }
@@ -5127,6 +5340,7 @@ function bindNewLayoutControls() {
     if (action === 'all') selectVisibleTags();
     if (action === 'clear') { tagSelection.clear(); paintTagSelection(); }
     if (action === 'delete') asOneHistoryStep(deleteSelectedTags);
+    if (action === 'inspiration') collectSelectedInspiration();
   });
   $('#tagBatchActions')?.addEventListener('change', event => {
     if (event.target.matches('[data-tag-batch="move"]') && event.target.value) moveSelectedTags(event.target.value);
@@ -5158,6 +5372,7 @@ function bindNewLayoutControls() {
   });
   // Menu items forward to the existing controls, so their behavior is unchanged.
   menu?.addEventListener('click', event => {
+    if (pendingPromptConflict) { closeMenu(); resolvePromptConflict(); return; }
     if (event.target.closest('#quickDeleteButton')) { closeMenu(); return; }
     if (event.target.closest('[data-menu-action="renewal"]')) { closeMenu(); openRenewalDialog(); return; }
     if (event.target.closest('[data-menu-action="brackets"]')) { closeMenu(); convertAllBracketWeights(); return; }
@@ -5179,6 +5394,29 @@ function bindNewLayoutControls() {
   bindPositionSheet();
   codexPanel.bind();
   referenceHub.bind();
+  materialLibrary.bind();
+  if(document.body.classList.contains('native-mode')){
+    const host=$('#dialogCreateFromImage')?.parentElement;
+    for(const [kind,label] of [['vibe','收藏为 Vibe'],['precise','收藏为参考图']]){
+      const b=document.createElement('button');b.type='button';b.className='ghost';b.textContent=label;b.dataset.materialGallery=kind;
+      b.onclick=async()=>{const image=currentImage;if(!image)return;b.disabled=true;try{const asset=await cloneGalleryToWorkflowAsset(image.id);await materialLibrary.saveImage(kind,asset.ref,{},`图库 ${image.seed}`);}catch(error){toast(error.message,'error');}finally{b.disabled=false;}};host?.append(b);
+    }
+    const previous=document.createElement('button');previous.type='button';previous.className='ghost';previous.textContent='收藏原参考';previous.id='gallerySaveHistoryReferences';
+    previous.onclick=async()=>{if(!currentImage)return;previous.disabled=true;try{await materialLibrary.saveHistory(await fetchImageDetail(currentImage.id));}catch(e){toast(e.message,'error');}finally{previous.disabled=false;}};host?.append(previous);
+    if(inspirationLibrary){
+      const add=document.createElement('button');add.type='button';add.className='ghost';add.textContent='收藏提示词';
+      add.onclick=async()=>{
+        const image=currentImage;if(!image)return;
+        try{
+          const detail=await fetchImageDetail(image.id);
+          const tags=tokenizePrompt(detail.prompt||image.prompt||'').map(parseTagToken);
+          if(!tags.length)throw new Error('这张图片没有已记录的全局提示词。');
+          inspirationLibrary.edit({name:`图库 ${detail.seed??image.seed??''}`,category:'图库',tags},async()=>(await cloneGalleryToWorkflowAsset(image.id)).ref.id);
+        }catch(error){toast(error.message,'error');}
+      };
+      host?.append(add);
+    }
+  }
   bindSectionHeaderActions();
   bindRenewalDialog();
   $('#ucChipAddButton')?.addEventListener('click', submitUcChipInput);
@@ -5665,46 +5903,28 @@ async function autoTranslateEditorTag() {
 function parseStructuredPrompt(raw) { return parseStructuredPromptUtil(raw); }
 
 async function importPromptToCards(smart = true) {
+  if (pendingPromptConflict) { resolvePromptConflict(); return; }
   const raw = els.promptPreview.value;
   if (!raw.trim()) return toast('当前 Prompt 为空。', 'error');
   const parsedStructured = parseStructuredPrompt(raw);
   const tokens = splitPrompt(parsedStructured.globalPrompt);
-  const existingCount = GROUP_DEFS.reduce((sum, [key]) => sum + appState.groups[key].length, 0) + appState.characters.length;
-  if (existingCount && !(await confirmAction('这会替换现有角色与全局 Tag 卡片，但不会修改当前 Prompt。', { confirmLabel: '替换' }))) return;
-  for (const [key] of GROUP_DEFS) appState.groups[key] = [];
-  appState.characters = parsedStructured.characters.slice(0, characterLimitForModel(appState.model)).map(item => createCharacter({
-    name: item.name,
-    promptTags: tokenizePrompt(item.promptRaw).map(token => {
-      const parsed = parseTagToken(token);
-      const text = applyArtistPrefixToTagText(parsed.text, artistOverrides);
-      return text === parsed.text ? parsed : { ...parsed, text, exactText: text };
-    }),
-    ucTags: tokenizePrompt(item.ucRaw).map(token => {
-      const parsed = parseTagToken(token);
-      const text = applyArtistPrefixToTagText(parsed.text, artistOverrides);
-      return text === parsed.text ? parsed : { ...parsed, text, exactText: text };
-    })
-  }));
-  tokens.forEach((rawTag, originalOrder) => {
-    const parsed = parseWeightedTag(rawTag);
-    const text = applyArtistPrefixToTagText(parsed.text, artistOverrides);
-    const tagged = text === parsed.text ? parsed : { ...parsed, text, exactText: text };
-    const key = smart ? classifyTag(tagged.text) : 'misc';
-    appState.groups[key].push(hydrateTag({ ...tagged, originalOrder }));
+  const existingCount = GROUP_DEFS.reduce((sum, [key]) => sum + appState.groups[key].length, 0);
+  if (existingCount && !(await confirmAction('重新整理全局 Tag 分组？会保留角色、站位和标签权重。', { confirmLabel: '整理' }))) return;
+  asOneHistoryStep(() => {
+    if (directPromptEdited) synchronizeTextPrompt(raw, { render: false });
+    const tags = globalTagsForPrompt();
+    for (const [key] of GROUP_DEFS) appState.groups[key] = [];
+    for (const [index, tag] of tags.entries()) {
+      tag.originalOrder = index;
+      appState.groups[smart ? classifyTag(tag.text) : 'misc'].push(tag);
+    }
+    appState.promptOrderMode = 'original';
+    openTagGroups.clear();
+    for (const [key] of GROUP_DEFS) if (appState.groups[key].length) openTagGroups.add(key);
+    renderCharacters(); renderTagGroups(); compilePromptToPreview(true);
   });
-  appState.promptOrderMode = 'original';
-  if (parsedStructured.globalUc) {
-    appState.negativePrompt = parsedStructured.globalUc;
-    els.negativePrompt.value = parsedStructured.globalUc;
-  }
-  directPromptEdited = false;
-  openTagGroups.clear();
-  for (const [key] of GROUP_DEFS) if (appState.groups[key].length) openTagGroups.add(key);
-  renderCharacters();
-  renderTagGroups();
-  compilePromptToPreview(true);
-  const extra = appState.characters.length ? `，识别 ${appState.characters.length} 个角色` : '';
-  toast(withArtistCheckNote(smart ? `已智能拆分 ${tokens.length} 个全局 Tag${extra}。` : `已拆分 ${tokens.length} 个全局 Tag 到其他${extra}。`), 'success');
+  setEditMode({ text: false });
+  toast(smart ? `已分类 ${tokens.length} 个全局 Tag。` : `已将 ${tokens.length} 个全局 Tag 放到其他。`, 'success');
 }
 
 let currentNaiImport = null;
@@ -6272,7 +6492,7 @@ function renderPreciseReferences() {
     return `<article class="reference-card" data-pr-index="${index}">
       <button class="reference-thumb" type="button" data-ref-pick>${url ? `<img src="${url}" alt="精确参考 ${index + 1}">` : '<span>＋ 图片</span>'}</button>
       <div class="reference-fields">
-        <div class="reference-card-head"><strong>参考 ${index + 1}</strong><button class="ghost danger compact" type="button" data-ref-delete>删除</button></div>
+        <div class="reference-card-head"><strong>参考 ${index + 1}</strong>${globalThis.NAI_RUNTIME?.native ? '<button class="ghost compact" type="button" data-ref-save>收藏</button>' : ''}<button class="ghost danger compact" type="button" data-ref-delete>删除</button></div>
         <label>类型<select data-ref-type>${options}</select></label>
         ${dropped ? '<p class="hint" data-ref-dropped>当前模型不读服装参考，这张不会发送。</p>' : ''}
         ${outfits && (kind === 'character' || kind === 'character&style') ? `<label class="reference-check"><input data-ref-outfit type="checkbox" ${preciseReferenceSameOutfit(item.type) ? 'checked' : ''}> 偏好同款服装</label>` : ''}
@@ -6283,6 +6503,7 @@ function renderPreciseReferences() {
   }).join('');
   els.preciseReferenceList.querySelectorAll('[data-pr-index]').forEach(card => {
     const index = Number(card.dataset.prIndex);
+    card.querySelector('[data-ref-save]')?.addEventListener('click',()=>materialLibrary.saveReference('precise',appState.referenceControl.precise[index],`参考 ${index+1}`).catch(error=>toast(error.message,'error')));
     card.querySelector('[data-ref-pick]')?.addEventListener('click', () => openImagePicker({ kind: 'precise', index }));
     card.querySelector('[data-ref-delete]')?.addEventListener('click', () => {
       appState.referenceControl.precise.splice(index, 1);
@@ -6328,9 +6549,9 @@ function renderVibeReferences() {
   els.vibeReferenceList.innerHTML = list.map((item, index) => {
     const url = workflowRefUrl(item.image);
     return `<article class="reference-card" data-vibe-index="${index}">
-      <button class="reference-thumb" type="button" data-ref-pick>${url ? `<img src="${url}" alt="Vibe ${index + 1}">` : '<span>＋ 图片</span>'}</button>
+      <button class="reference-thumb" type="button" data-ref-pick>${url ? `<img src="${url}" alt="Vibe ${index + 1}">` : item.vibeKey ? '<span>仅编码<br>可补充原图</span>' : '<span>＋ 图片</span>'}</button>
       <div class="reference-fields">
-        <div class="reference-card-head"><strong>Vibe ${index + 1}</strong><button class="ghost danger compact" type="button" data-ref-delete>删除</button></div>
+        <div class="reference-card-head"><strong>Vibe ${index + 1}</strong>${globalThis.NAI_RUNTIME?.native ? '<button class="ghost compact" type="button" data-ref-save>收藏</button>' : ''}<button class="ghost danger compact" type="button" data-ref-delete>删除</button></div>
         <label>Reference Strength <span>${Number(item.strength ?? .6).toFixed(2)}</span><input data-vibe-strength type="range" min="0" max="1" step="0.01" value="${Number(item.strength ?? .6)}"></label>
         <label>Information Extracted <span>${Number(item.informationExtracted ?? 1).toFixed(2)}</span><input data-vibe-info type="range" min="0" max="1" step="0.01" value="${Number(item.informationExtracted ?? 1)}"></label>
       </div>
@@ -6338,6 +6559,7 @@ function renderVibeReferences() {
   }).join('');
   els.vibeReferenceList.querySelectorAll('[data-vibe-index]').forEach(card => {
     const index = Number(card.dataset.vibeIndex);
+    card.querySelector('[data-ref-save]')?.addEventListener('click',()=>materialLibrary.saveReference('vibe',appState.referenceControl.vibes[index],`Vibe ${index+1}`).catch(error=>toast(error.message,'error')));
     card.querySelector('[data-ref-pick]')?.addEventListener('click', () => openImagePicker({ kind: 'vibe', index }));
     card.querySelector('[data-ref-delete]')?.addEventListener('click', () => {
       appState.referenceControl.vibes.splice(index, 1);
@@ -6564,6 +6786,10 @@ function applyWorkflowAsset(asset, expectedToken = imagePickerActionToken) {
     const index = Number(target.index);
     if (!appState.referenceControl.vibes[index]) appState.referenceControl.vibes[index] = { image: null, strength: .6, informationExtracted: 1 };
     appState.referenceControl.vibes[index].image = structuredClone(asset.ref);
+    delete appState.referenceControl.vibes[index].vibeKey;
+  } else if (target.kind === 'material') {
+    // The editor is untouched; open the collection form after the chooser closes.
+    els.imagePickerDialog?.addEventListener('close',()=>materialLibrary.saveImage(target.materialKind,asset.ref,{},asset.originalName||'图库素材').catch(error=>toast(error.message,'error')),{once:true});
   }
   imagePickerTarget = null;
   imagePickerActionToken += 1;
@@ -7259,6 +7485,8 @@ async function createFromCurrentGalleryImage(mode) {
 
 
 function serializeState() {
+  if (pendingPromptConflict) throw new Error('请先选择要保留的旧版提示词。');
+
   let advancedOverrides = {};
   const advancedText = $('#advancedOverrides').value.trim();
   if (advancedText) {
@@ -7277,19 +7505,6 @@ function serializeState() {
     ucTags: character.ucTags.map(cloneTagForStorage)
   }));
 
-  if (directPromptEdited) {
-    const parsed = parseStructuredPrompt(els.promptPreview.value);
-    prompt = parsed.globalPrompt.trim();
-    if (parsed.globalUc.trim()) negativePrompt = parsed.globalUc.trim();
-    characters = parsed.characters.slice(0, characterLimitForModel($('#model').value)).map(item => ({
-      id: uid(),
-      name: item.name,
-      enabled: true,
-      centers: [{ x: 0.5, y: 0.5 }],
-      promptTags: tokenizePrompt(item.promptRaw).map(token => cloneTagForStorage(hydrateTag(parseTagToken(token)))),
-      ucTags: tokenizePrompt(item.ucRaw).map(token => cloneTagForStorage(hydrateTag(parseTagToken(token))))
-    }));
-  }
 
   return {
     provider: normalizeProviderId(els.generationProvider?.value),
@@ -7304,8 +7519,9 @@ function serializeState() {
     referenceControl: structuredClone(appState.referenceControl || createDefaultState().referenceControl),
     promptOrderMode: appState.promptOrderMode === 'original' ? 'original' : 'grouped',
     prompt,
-    previewPrompt: els.promptPreview.value.trim() || combinedPromptText(),
+    previewPrompt: directPromptEdited ? els.promptPreview.value : combinedPromptText(),
     directMode: directPromptEdited,
+    promptSyncVersion: 1,
     negativePrompt,
     model: $('#model').value,
     params: {
@@ -7445,8 +7661,10 @@ function normalizeStoredReferenceControl(raw, defaults) {
   }).filter(Boolean) : [];
   const vibes = Array.isArray(source.vibes) ? source.vibes.slice(0, 16).map(item => {
     const image = normalizeStoredAssetRef(item?.image);
-    return image ? {
+    const vibeKey = validVibeKey(item?.vibeKey) ? item.vibeKey : undefined;
+    return image || vibeKey ? {
       image,
+      ...(vibeKey ? {vibeKey} : {}),
       strength: storedNumber(item?.strength, 0.6, 0, 1),
       informationExtracted: storedNumber(item?.informationExtracted, 1, 0, 1)
     } : null;
@@ -7454,7 +7672,7 @@ function normalizeStoredReferenceControl(raw, defaults) {
   return { mode, precise, vibes };
 }
 
-function normalizeStoredState(raw) {
+function normalizeStoredState(raw, {preserveEmptyCharacters=false}={}) {
   const defaults = createDefaultState();
   // Gallery/scheme rows from older releases can contain importer-only fields
   // such as rawParameters, apiPayload, or embedded Base64 media.  They are
@@ -7497,7 +7715,7 @@ function normalizeStoredState(raw) {
     for (const item of groups[key]) if (item.translation) translationCache.set(item.text.toLowerCase(), item.translation);
   }
   const characters = Array.isArray(rawObject.characters)
-    ? rawObject.characters.slice(0, characterLimitForModel(restoreModel)).map(createCharacter).filter(ch => ch.name || ch.promptTags.length || ch.ucTags.length)
+    ? rawObject.characters.slice(0, characterLimitForModel(restoreModel)).map(createCharacter).filter(ch => preserveEmptyCharacters || ch.name || ch.promptTags.length || ch.ucTags.length)
     : [];
   const hasExplicitPromptOrderMode = rawObject.promptOrderMode === 'original' || rawObject.promptOrderMode === 'grouped';
   let promptOrderMode = rawObject.promptOrderMode === 'original' ? 'original' : 'grouped';
@@ -7561,8 +7779,11 @@ function normalizeStoredState(raw) {
   return materializeStoredWorkflowDescriptor(normalized);
 }
 
-function hydrateState(raw) {
-  appState = normalizeStoredState(raw);
+function hydrateState(raw, options={}) {
+  pendingPromptConflict = null;
+  directPromptEdited = false;
+  textEditBaseline = null;
+  appState = normalizeStoredState(raw, options);
   focusedInpaintEnabled = Boolean(appState.imageWorkflow?.inpaintRegion);
   focusedInpaintDraft = null;
   inpaintRegionDrag = null;
@@ -7584,8 +7805,39 @@ function hydrateState(raw) {
   applyEditMode();
   // The form fields are filled further down; summarize once they are.
   requestAnimationFrame(updatePromptMeter);
-  els.promptPreview.value = appState.previewPrompt || combinedPromptText();
-  directPromptEdited = appState.directMode === true;
+  const cardText = combinedPromptText();
+  const storedText = typeof raw?.previewPrompt === 'string' ? raw.previewPrompt : cardText;
+  const signature = text => {
+    const parsed = parseStructuredPrompt(text);
+    return JSON.stringify({ global: tokenizePrompt(parsed.globalPrompt), uc: tokenizePrompt(parsed.globalUc),
+      characters: parsed.characters.map(ch => [ch.number, ch.name, tokenizePrompt(ch.promptRaw), tokenizePrompt(ch.ucRaw)]) });
+  };
+  // Older saved schemes may have an actual global prompt even when directMode was stripped by
+  // their storage layer. Use that field as evidence, including deliberately empty values.
+  let legacyText = storedText;
+  const savedGlobal = typeof raw?.prompt === 'string' ? raw.prompt : null;
+  if (raw?.promptSyncVersion !== 1 && savedGlobal !== null &&
+      JSON.stringify(tokenizePrompt(parseStructuredPrompt(storedText).globalPrompt)) !== JSON.stringify(tokenizePrompt(savedGlobal))) {
+    const parsed = parseStructuredPrompt(storedText);
+    const lines = parsed.characters.flatMap(ch => [ch.name && `Character ${ch.number} Name: ${ch.name}`, ch.promptRaw && `Character ${ch.number} Prompt: ${ch.promptRaw}`, ch.ucRaw && `Character ${ch.number} UC: ${ch.ucRaw}`].filter(Boolean));
+    if (savedGlobal.trim()) lines.push(`Global Prompt: ${savedGlobal}`);
+    if (parsed.globalUc) lines.push(`Global UC: ${parsed.globalUc}`);
+    legacyText = lines.join('\n');
+  }
+  const hasLegacyConflict = raw?.promptSyncVersion !== 1 &&
+    (raw?.directMode === true || (raw?.directMode !== false && savedGlobal !== null && Boolean(raw?.previewPrompt || savedGlobal))) &&
+    signature(legacyText) !== signature(cardText);
+  if (hasLegacyConflict) {
+    pendingPromptConflict = { saved: structuredClone(raw), text: legacyText, cards: cardText };
+    els.promptPreview.value = legacyText;
+    directPromptEdited = true;
+    setEditMode({ side: 'positive', text: true });
+    queueMicrotask(resolvePromptConflict);
+  } else {
+    // New drafts already carry the synchronized cards; don't parse and rebuild them on load.
+    els.promptPreview.value = cardText;
+    appState.prompt = globalPromptText();
+  }
   updatePromptModeHint();
   autoGrowTextarea(els.promptPreview);
   selectModelOption(appState.model, appState.params.effort);
@@ -7618,6 +7870,24 @@ function hydrateState(raw) {
   renderImageWorkflow();
   syncSizePreset();
   syncV5PromptBudget(els.promptPreview.value);
+}
+
+async function resolvePromptConflict() {
+  const conflict = pendingPromptConflict;
+  if (!conflict || resolvingPromptConflict) return;
+  resolvingPromptConflict = true;
+  try {
+    const brief = value => { const line=value.replace(/\s+/g, ' ').trim(); return line.length>100 ? `${line.slice(0,100)}…` : line || '（空）'; };
+    const choice = await showWorkspaceDialog({ title: '恢复旧版提示词', message: `旧版保存的卡片和实际文本不一致。请选择本次使用的内容。卡片：${brief(conflict.cards)}；文本：${brief(conflict.text)}`,
+      choices: [{ value: 'cards', label: '使用卡片' }, { value: 'text', label: '使用文本' }, { value: 'cancel', label: '稍后决定' }] });
+    if (pendingPromptConflict !== conflict || !['cards','text'].includes(choice)) return;
+    pendingPromptConflict = null;
+    if (choice === 'text') asOneHistoryStep(() => synchronizeTextPrompt(conflict.text));
+    compilePromptToPreview(true);
+    setEditMode({ side: 'positive', text: false });
+    resetTagHistory(); scheduleDraftSave();
+    toast('提示词已同步。', 'success');
+  } finally { resolvingPromptConflict = false; }
 }
 
 function syncSizePreset() {
@@ -7778,6 +8048,28 @@ const DRAFT_KEY = 'nai-pocket-editor-draft';
 var draftTimer = 0;
 var draftReady = false;
 var draftRestored = false;
+const workspaceLibrary = globalThis.NAI_RUNTIME?.workspaces ? createWorkspaceLibrary({
+  api,toast,confirm:message=>confirmAction(message,{confirmLabel:'确定'}),
+  ask:(title,value)=>promptText(title,value,{maxLength:100}),
+  report:error=>toast(`生成已入队，工作区历史未保存：${error.message}`,'error'),
+  journal:{write:({data,...workspace})=>storageSet(DRAFT_KEY,JSON.stringify({v:1,savedAt:Date.now(),data,workspace}))},
+  onChange:item=>{
+    const button=$('#openWorkspaceLibrary'),quick=$('#workspaceQuickSwitch');
+    if(button)button.textContent=item?`工作区 · ${item.name}`:'创作工作区';
+    if(quick)quick.textContent=item?.name||'工作区';
+  },
+  editor:{
+    state:serializeState,
+    empty:createDefaultState,
+    guard(){
+      if(maskDirty||maskDrawing||inpaintRegionDrag||focusedInpaintDraft)throw new Error('当前有未保存的重绘选区或 Mask，请先保存或清除。');
+      if(enqueueBusy)throw new Error('当前任务正在入队，请稍候。');
+      if(pendingPromptConflict)throw new Error('请先选择要保留的旧版提示词。');
+    },
+    hydrate:data=>hydrateState(withCurrentGenerationRoute(data),{preserveEmptyCharacters:true}),
+    open:()=>switchTabTo('editor')
+  }
+}) : null;
 
 function readDraft() {
   try {
@@ -7786,10 +8078,16 @@ function readDraft() {
   } catch { return null; }
 }
 
-function saveDraftNow() {
+function saveDraftNow(persist = true) {
   clearTimeout(draftTimer);
   if (!draftReady) return;
-  try { storageSet(DRAFT_KEY, JSON.stringify({ v: 1, savedAt: Date.now(), data: withoutGenerationRoute(serializeState()) })); }
+  try {
+    const data=withoutGenerationRoute(pendingPromptConflict?.saved || serializeState());
+    if(workspaceLibrary?.activeId()) {
+      workspaceLibrary.remember(data);
+      if(persist!==false)workspaceLibrary.flush().catch(()=>{});
+    } else if(!workspaceLibrary)storageSet(DRAFT_KEY,JSON.stringify({v:1,savedAt:Date.now(),data}));
+  }
   catch {}
 }
 
@@ -7801,6 +8099,7 @@ function scheduleDraftSave() {
 
 function clearDraft() {
   clearTimeout(draftTimer);
+  workspaceLibrary?.reset();
   try { localStorage.removeItem(DRAFT_KEY); } catch {}
 }
 
@@ -7809,7 +8108,7 @@ function restoreDraft() {
   const draft = readDraft();
   if (!draft) return false;
   try { hydrateState(withCurrentGenerationRoute(draft.data)); }
-  catch { clearDraft(); return false; }
+  catch { if(!workspaceLibrary)clearDraft(); return false; }
   draftRestored = true;
   const time = new Date(draft.savedAt);
   const stamp = Number.isNaN(time.getTime()) ? '' : `（${time.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}）`;
@@ -7823,8 +8122,8 @@ function bindDraftAutosave() {
   for (const type of ['input', 'change']) document.addEventListener(type, event => {
     if (event.target.closest?.('#editorTab, .settings-column, #floatingGenerateBar, #optionStrip')) scheduleDraftSave();
   }, true);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveDraftNow(); });
-  window.addEventListener('pagehide', saveDraftNow);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveDraftNow(false); });
+  window.addEventListener('pagehide', () => saveDraftNow(false));
 }
 
 async function loadDefaultScheme() {
@@ -8063,13 +8362,16 @@ function syncBatchCount() {
   const custom = $('#batchCount')?.value === 'custom';
   const input = $('#customCount');
   if (input) input.hidden = !custom;
-  if (els.floatingGenerateButton) els.floatingGenerateButton.textContent = selectedBatchCount() === 1 ? '抽一发' : `生成 ${selectedBatchCount()} 张`;
+  if (els.floatingGenerateButton) els.floatingGenerateButton.textContent = `抽${selectedBatchCount()}张`;
 }
 
 async function enqueue(count, stateOverride = null) {
+  if (pendingPromptConflict && !stateOverride) { resolvePromptConflict(); return; }
   if (enqueueBusy) return;
   const max = Number($('#customCount').max || 12);
   if (!Number.isInteger(count) || count < 1 || count > max) throw new Error(`数量必须在 1–${max} 之间。`);
+  const folderId = galleryFoldersUI?.destination() || null;
+  const workspaceId = workspaceLibrary?.activeId();
   enqueueBusy = true;
   $$('.generate-button').forEach(button => button.disabled = true);
   try {
@@ -8086,7 +8388,8 @@ async function enqueue(count, stateOverride = null) {
     if (state.provider === 'official' && (!state.officialAccountId || providerCatalog?.official?.configured === false)) throw new Error('先在设置中添加并选择 NovelAI 官网 Token。');
     const hasCharacterPrompt = state.characters.some(character => character.enabled !== false && character.promptTags.some(tag => tag.enabled !== false && tag.text.trim()));
     if (state.imageTool?.type === 'none' && !state.prompt.trim() && !hasCharacterPrompt) throw new Error('至少填写全局 Prompt 或一个角色 Prompt。');
-    const result = await api('/api/jobs/enqueue', { method: 'POST', body: { state, count } });
+    const result = await api('/api/jobs/enqueue', { method: 'POST', body: { state, count, folderId } });
+    void workspaceLibrary?.recordGeneration(workspaceId,state);
     toast(`已加入 ${result.count} 张，${globalThis.NAI_RUNTIME?.native ? '本机队列' : '服务器'}将依次生成。`, 'success');
     if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
     await refreshJobs();
@@ -8103,7 +8406,7 @@ function currentStormArtists() {
 }
 
 function currentStormPlan() {
-  if (directPromptEdited) throw new Error('Storm 需要结构化 Tag 卡片；请先用“导入 NAI / JSON → 解析到 Tag 编辑器”。');
+  if (pendingPromptConflict) throw new Error('请先处理旧版提示词冲突。');
   const count = Math.round(Number(els.stormCount?.value || 7));
   if (!Number.isInteger(count) || count < 2) throw new Error('Storm 至少生成 2 张。');
   if (count > serverMaxStormSize) throw new Error(`当前服务端安全阈值为 ${serverMaxStormSize} 张；可在 .env 调高 MAX_STORM_SIZE。`);
@@ -8164,7 +8467,7 @@ function renderStormPlan() {
   syncStormControls();
   const mixHost = $('#stormMixChips');
   if (mixHost) {
-    const mix = directPromptEdited ? [] : currentStormArtists();
+    const mix = currentStormArtists();
     mixHost.innerHTML = mix.length ? mix.map(item => stormChip(item.text, item.weight)).join('') : '<span class="storm-empty">画风栏里还没有画师 Tag。</span>';
   }
   try {
@@ -8303,7 +8606,7 @@ async function generateArtistStorm() {
     const result = await api('/api/jobs/enqueue-variants', {
       method: 'POST',
       body: {
-        state: baseState, count: plan.requestedCount, delta: plan.delta, mode: plan.mode, seed, roll: stormRoll,
+        state: baseState, folderId: galleryFoldersUI?.destination() || null, count: plan.requestedCount, delta: plan.delta, mode: plan.mode, seed, roll: stormRoll,
         artistIds: plan.artists.map(item => item.id), externalArtists: plan.externalArtists.map(item => item.text)
       }
     });
@@ -8583,7 +8886,7 @@ function syncRelayForm() {
     kind.hidden = Boolean(editingRelayId) || !customAllowed;
   }
   const custom = editingRelayId ? editingRelayId.startsWith('relay:') : kind?.value === 'custom';
-  for (const node of [name, url, hint, $('#relayHttpField'), $('#relayExtraKey')]) if (node) node.hidden = !custom;
+  for (const node of [name, url, hint, $('#relayHttpField'), $('#relayExtraKey'), $('#relayBalanceField')]) if (node) node.hidden = !custom;
   if (els.rbqApiKey) els.rbqApiKey.placeholder = editingRelayId.startsWith('relay:') ? '新的 Key；留空则不改' : custom ? '粘贴中转 Key' : '粘贴 RBQ API Key';
   if (els.saveRbqKeyButton) els.saveRbqKeyButton.textContent = editingRelayId ? '保存修改' : '保存';
   $('#cancelRelayEdit')?.classList.toggle('hidden', !editingRelayId);
@@ -8594,6 +8897,7 @@ function resetRelayForm() {
   if (els.rbqApiKey) els.rbqApiKey.value = '';
   if ($('#relayExtraKey')) $('#relayExtraKey').value = '';
   if ($('#relayAllowHttp')) $('#relayAllowHttp').checked = false;
+  if ($('#relayBalanceMode')) $('#relayBalanceMode').value = 'auto';
   syncRelayForm();
 }
 function beginRelayEdit(id) {
@@ -8604,6 +8908,7 @@ function beginRelayEdit(id) {
     $('#relayName').value = relay.name;
     $('#relayApiUrl').value = relay.endpoint || '';
     $('#relayAllowHttp').checked = relay.allowInsecureHttp === true;
+    $('#relayBalanceMode').value = relay.balanceMode || 'auto';
   }
   if (els.rbqApiKey) els.rbqApiKey.value = '';
   if ($('#relayExtraKey')) $('#relayExtraKey').value = '';
@@ -8626,7 +8931,7 @@ async function saveCustomRelay() {
   if (extraKey && !firstKey) throw new Error('填写内部 NAI Key 时也要填写前半段 Key，或直接粘贴完整 Token。');
   const key = firstKey + extraKey;
   const body = { name: String($('#relayName')?.value || '').trim(), apiUrl: String($('#relayApiUrl')?.value || '').trim(), key,
-    allowInsecureHttp: $('#relayAllowHttp')?.checked === true };
+    allowInsecureHttp: $('#relayAllowHttp')?.checked === true, balanceMode: $('#relayBalanceMode')?.value || 'auto' };
   if (!body.apiUrl) throw new Error('请填写中转的接口地址。');
   if (!editingRelayId && !key) throw new Error('请先粘贴中转 Key。');
   const editing = editingRelayId;
@@ -8639,6 +8944,52 @@ async function saveCustomRelay() {
   syncProviderUi();
   if (!editing && data.providerId) els.generationProvider?.dispatchEvent(new Event('change', { bubbles: true }));
   toast(editing ? '中转已更新。' : '中转已保存，并设为当前通道。', 'success');
+}
+
+// Query on each opening of the help dialog; discard results from an older opening or account.
+let helpBalanceRevision = 0;
+async function refreshHelpBalance() {
+  const dialog = $('#featureMapDialog'), panel = $('#helpBalance');
+  if (!dialog?.open || !globalThis.NAI_RUNTIME?.native || !panel) return;
+  panel.hidden = false;
+  const revision = ++helpBalanceRevision;
+  const route = normalizeProviderId(els.generationProvider?.value);
+  const accountId = String(els.officialAccountSelect?.value || appState.officialAccountId || '');
+  const name = isOfficialProvider(route) ? (selectedOfficialAccount()?.name || 'NovelAI') : (relayById(route)?.name || 'RBQ 中转');
+  const value = panel.querySelector('.balance-value'), detail = panel.querySelector('.balance-detail'), refresh = panel.querySelector('.balance-refresh');
+  panel.querySelector('.balance-provider').textContent = name;
+  refresh.disabled = true; value.textContent = '查询中…'; detail.textContent = '';
+  const stillCurrent = () => dialog.open && revision === helpBalanceRevision && normalizeProviderId(els.generationProvider?.value) === route && (!isOfficialProvider(route) || String(els.officialAccountSelect?.value || appState.officialAccountId || '') === accountId);
+    try {
+      let data, label;
+      if (isOfficialProvider(route)) {
+        if (!accountId) throw new Error('请先选择官网账号。');
+        data = await api(`/api/novelai/account?accountId=${encodeURIComponent(accountId)}`);
+        const total = data?.anlas?.total;
+        if (total == null || !Number.isFinite(Number(total))) throw new Error('当前账号没有返回 Anlas 余额。');
+        label = `${Number(total).toLocaleString()} Anlas`;
+      } else if (route === 'rbq') {
+        data = await api('/api/providers/rbq/account');
+        const remaining = data?.usage?.remainingImages;
+        label = remaining == null ? '不限张数' : `${Number(remaining).toLocaleString()} 张`;
+      } else {
+        data = await api(`/api/providers/relays/${encodeURIComponent(route.slice('relay:'.length))}/balance`);
+        if (!data.supported) {
+          if (stillCurrent()) { value.textContent = '暂不支持查询'; detail.textContent = '未配置兼容余额接口'; }
+          return;
+        }
+        label = `${data.amount.toLocaleString()} ${data.unit}`;
+      }
+      if (!stillCurrent()) return;
+      value.textContent = label; detail.textContent = `更新 ${new Date(data.fetchedAt || Date.now()).toLocaleTimeString()}`;
+    } catch (error) {
+      if (stillCurrent()) { value.textContent = '查询失败'; detail.textContent = error.message; }
+    } finally {
+      if (revision === helpBalanceRevision) {
+        refresh.disabled = false;
+        if (dialog.open && !stillCurrent()) { value.textContent = '账户已切换'; detail.textContent = '点击刷新'; }
+      }
+    }
 }
 
 function syncAccountUsageSummary() {
@@ -8916,23 +9267,29 @@ async function refreshJobsNow() {
     }
     const completedImages = Array.isArray(data.completedImages) ? data.completedImages : [];
     const newlyQueued = [];
+    const folder = galleryFoldersUI?.current() || 'all';
     for (const event of completedImages) {
       const image = event?.image;
-      if (!image?.id || loadedGalleryImage(image.id) || pendingGalleryImages.has(image.id)) continue;
+      const memberships = image?.folderIds || [];
+      if (!image?.id || galleryScope !== (image.kind || 'gallery') || (folder === 'unclassified' ? memberships.length !== 0 : folder !== 'all' && !memberships.includes(folder)) || loadedGalleryImage(image.id) || pendingGalleryImages.has(image.id)) continue;
+      if(enhancedGallery&&pendingGalleryImages.size>=GALLERY_DOM_LIMIT){pendingGalleryOverflow=true;continue;}
       pendingGalleryImages.set(image.id, image);
       newlyQueued.push(image);
     }
-    if (data.completionSnapshotCursor) pendingGallerySnapshotCursor = String(data.completionSnapshotCursor);
+    if (pendingGalleryImages.size) {
+      const newest = [...pendingGalleryImages.values()].sort((a,b) => Number(b.created_at)-Number(a.created_at) || String(b.id).localeCompare(String(a.id)))[0];
+      pendingGallerySnapshotCursor = encodeGalleryCursor(newest);
+    }
     if (data.completionCursor) galleryCompletionCursor = String(data.completionCursor);
     galleryNewImageCount = pendingGalleryImages.size;
     renderGalleryNewImagesNotice();
-    if (newlyQueued.length) {
-      tryAutoLoadPendingGalleryImages();
+    if (newlyQueued.length) tryAutoLoadPendingGalleryImages();
+    if (completedImages.length) {
       refreshQuickLatestOnly().catch(() => {});
       if (els.generationProvider?.value === 'rbq') refreshRbqAccount(false).catch(() => {});
       else refreshNaiAccount(false).catch(() => {});
       if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
-        new Notification('NAI Pocket', { body: `${newlyQueued.length} 张图片已生成完成。`, icon: '/icons/icon-flow-192.png' });
+        new Notification('NAI Pocket', { body: `${completedImages.length} 张图片已生成完成。`, icon: '/icons/icon-flow-192.png' });
       }
     }
     // A finished sample job files an artist example a moment after it completes. An open artist
@@ -9293,6 +9650,7 @@ function closeInspectDialog() {
   inspectAbort?.abort();
   els.inspectDialog?.close();
   currentInspection = null;
+  currentInspectionFile = null;
   if (currentInspectionObjectUrl) URL.revokeObjectURL(currentInspectionObjectUrl);
   currentInspectionObjectUrl = '';
   if (els.inspectPreview) els.inspectPreview.removeAttribute('src');
@@ -9604,6 +9962,9 @@ function renderInspectionFieldMap(data) {
 // 1.9.35: the dialog opens as soon as a picture is chosen, showing it and how long the read has taken.
 function showInspectionPending(file) {
   currentInspection = null;
+  currentInspectionFile = file;
+  for(const id of ['inspectSelectiveImport','inspectCopyJson'])$(`#${id}`)?.classList.add('hidden');
+  $('#inspectSaveClean')?.classList.toggle('hidden',!globalThis.NAI_RUNTIME?.exportBlob);
   if (currentInspectionObjectUrl) URL.revokeObjectURL(currentInspectionObjectUrl);
   currentInspectionObjectUrl = URL.createObjectURL(file);
   els.inspectPreview.src = currentInspectionObjectUrl;
@@ -9655,7 +10016,8 @@ function showInspection(data, file) {
     els.inspectPreview.src = currentInspectionObjectUrl;
   }
   const promptOnlyButton = $('#inspectPromptOnly');
-  if (promptOnlyButton) promptOnlyButton.disabled = false;
+  if (promptOnlyButton) promptOnlyButton.disabled = Boolean(data.alternate);
+  for(const id of ['inspectSelectiveImport','inspectCopyJson'])$(`#${id}`)?.classList.toggle('hidden',!workspaceLibrary);
   els.inspectSourceLabel.textContent = ({
     'png-text': 'PNG 文本元数据',
     'stealth': 'Alpha 隐写元数据',
@@ -9695,8 +10057,8 @@ function showInspection(data, file) {
   els.inspectRawParameters.textContent = JSON.stringify(redactRawParameters(data.rawParameters || {}), null, 2);
   const restoreAllButton = $('#inspectRestoreAll');
   if (restoreAllButton) {
-    restoreAllButton.disabled = !hasRawParameters;
-    restoreAllButton.textContent = hasRawParameters ? '恢复全部参数' : '没有完整参数';
+    restoreAllButton.disabled = !hasRawParameters||Boolean(data.alternate);
+    restoreAllButton.textContent = data.alternate?'请使用选择性导入':hasRawParameters?'恢复全部参数':'没有完整参数';
   }
   const warnings = Array.isArray(data.warnings) ? data.warnings.filter(Boolean) : [];
   els.inspectWarnings.classList.toggle('hidden', !warnings.length);
@@ -9765,7 +10127,7 @@ async function inspectImageFile(file) {
 }
 
 async function restoreInspection(restoreAll) {
-  if (!currentInspection || restoreBusy) return;
+  if (!currentInspection || currentInspection.alternate || restoreBusy) return;
   restoreBusy = true;
   const promptButton = $('#inspectPromptOnly');
   const restoreButton = $('#inspectRestoreAll');
@@ -9789,7 +10151,7 @@ async function restoreInspection(restoreAll) {
     switchTabTo('editor');
     if (workflowWarnings.length) toast(workflowWarnings.join(' '), 'error');
     else if (restoreAll && state.imageRecovery?.status === 'missing') toast(state.imageRecovery.reason, 'error');
-    else toast(withArtistCheckNote(restoreAll ? '已从 PNG 恢复 Prompt、角色、UC、Seed、生成参数与工作流意图。' : '已从 PNG 恢复 Prompt、角色与 UC。'), 'success');
+    else toast(withArtistCheckNote(restoreAll ? '已恢复图片参数' : '已恢复图片提示词', true), 'success', { group: 'restore-parameters' });
     succeeded = true;
   } catch (error) {
     if (status) {
@@ -9805,6 +10167,36 @@ async function restoreInspection(restoreAll) {
   }
 }
 
+function openAdvancedImageImport(raw,{snapshot=false}={}) {
+  if(!workspaceLibrary||!raw)return;
+  const source=snapshot?normalizeStoredState(raw,{preserveEmptyCharacters:true})
+    : raw.alternate?{...createDefaultState(),groups:buildGroupsFromPrompt(raw.alternate.prompt||''),negativePrompt:raw.alternate.negativePrompt||'',promptOrderMode:'original'}
+    : stateFromInspection(raw,true);
+  const fields=selectiveFields(raw,source,{snapshot});
+  openSelectiveImport({fields,source:snapshot?'图库快照':raw.alternate?.format||'图片元数据',toast,
+    exportBlob:globalThis.NAI_RUNTIME.exportBlob,
+    async apply(keys,mode){
+      if(maskDirty||maskDrawing||focusedInpaintDraft||inpaintRegionDrag)throw new Error('当前重绘有未保存的编辑，请先保存或清除。');
+      const name=mode==='workspace'?await promptText('新工作区名称','从图片导入',{maxLength:100}):null;
+      if(mode==='workspace'&&!name?.trim())return false;
+      if(mode==='replace'&&!await confirmAction('替换当前编辑器中所选的内容？其他字段会保留。',{confirmLabel:'替换所选'}))return false;
+      const base=mode==='workspace'?createDefaultState():serializeState();
+      const state=mergeSelectiveState(base,source,keys,mode==='append'?'append':'replace',fields,uid);
+      const warnings=!snapshot&&keys.includes('workflow')?await attachImportedWorkflowAssets(state,raw):[];
+      if(name)await workspaceLibrary.createFromState(name,state);
+      else{
+        hydrateState(withCurrentGenerationRoute(state),{preserveEmptyCharacters:true});
+        saveDraftNow();
+      }
+      if(snapshot){els.imageRestoreDialog?.close();els.imageDialog?.close();}
+      else closeInspectDialog();
+      switchTabTo('editor');
+      toast(warnings.length?warnings.join(' '):`已导入 ${keys.length} 个字段。`,warnings.length?'error':'success');
+      return true;
+    }
+  });
+}
+
 function updateGallerySelectionUi() {
   const selected = selectedGalleryIds.size;
   if (els.galleryCleanupToggle) {
@@ -9816,12 +10208,18 @@ function updateGallerySelectionUi() {
   els.cleanupActionBar?.classList.toggle('hidden', !galleryCleanupMode);
   els.cleanupJumpControls?.classList.toggle('hidden', !galleryCleanupMode);
   els.cleanupFavoriteButton?.classList.toggle('hidden', !galleryCleanupMode);
-  [els.favoriteOnly, els.gallerySearch, els.galleryAgeFilter, els.galleryMonthFilter, els.galleryDateFrom, els.galleryDateTo, els.galleryNewImagesButton].filter(Boolean).forEach(control => { control.disabled = galleryCleanupMode || gallerySelectionMode; });
+  [els.favoriteOnly, els.gallerySearch, els.galleryAgeFilter, els.galleryMonthFilter, els.galleryDateFrom, els.galleryDateTo, els.galleryNewImagesButton, $('#galleryModelFilter'), $('#galleryAdvancedFilters'), $('#loadEarlierGallery')].filter(Boolean).forEach(control => { control.disabled = galleryCleanupMode || gallerySelectionMode; });
   if (els.imageDialogTitle) els.imageDialogTitle.textContent = galleryCleanupMode ? '清理' : '图片详情';
   els.gallerySelectAll?.classList.toggle('hidden', !gallerySelectionMode);
   els.gallerySelectNonFavorites?.classList.toggle('hidden', !gallerySelectionMode);
   els.galleryClearSelection?.classList.toggle('hidden', !gallerySelectionMode);
   els.galleryDeleteSelected?.classList.toggle('hidden', !gallerySelectionMode);
+  galleryFoldersUI?.setDisabled(galleryCleanupMode || gallerySelectionMode);
+  const compare=$('#galleryCompareSelected');
+  if(compare){compare.classList.toggle('hidden',!gallerySelectionMode);compare.disabled=selected!==2;}
+  const organize = $('#galleryOrganizeSelected');
+  if (organize) { organize.classList.toggle('hidden', !gallerySelectionMode || !galleryFoldersUI); organize.disabled = !selected || imageDownloadBusy; }
+  $('#dialogOrganize')?.classList.toggle('hidden', !galleryFoldersUI || galleryCleanupMode);
   $('#galleryDownloadSelected')?.classList.toggle('hidden', !gallerySelectionMode || !globalThis.NAI_RUNTIME?.download);
   if ($('#galleryDownloadSelected')) $('#galleryDownloadSelected').disabled = !selected || imageDownloadBusy;
   els.gallerySelectionText?.classList.toggle('hidden', !gallerySelectionMode);
@@ -10342,6 +10740,7 @@ function renderDialogMetadata(image, detailReady = true) {
   els.dialogMeta.innerHTML = [
     ['时间', image.created_at ? formatDate(image.created_at) : '正在读取…'],
     ['Seed', image.seed ?? '—'],
+    ...(galleryFoldersUI ? [['文件夹', galleryFoldersUI.names(image.folderIds).join(' / ') || '未分类']] : []),
     ['尺寸', image.width && image.height ? `${image.width}×${image.height}` : '—'],
     ['模型', detailReady ? (state.model || '—') : '正在读取…'],
     ['参数', detailReady && state.params ? `${state.params.steps} Steps · CFG ${state.params.scale} · ${state.params.sampler} · ${state.params.noiseSchedule}` : (detailReady ? '—' : '正在读取…')],
@@ -10353,6 +10752,8 @@ function renderDialogMetadata(image, detailReady = true) {
   $('#dialogReuseMenu').disabled = !detailReady || !image.params;
   $('#dialogSaveScheme').disabled = !detailReady || !image.params;
   $('#dialogRegenerate').disabled = !detailReady || !image.params;
+  $('#dialogGalleryJob')?.classList.toggle('hidden',!enhancedGallery||galleryCleanupMode);
+  if($('#dialogGalleryJob'))$('#dialogGalleryJob').disabled=!detailReady;
 }
 
 let imageViewer = null;
@@ -10409,11 +10810,11 @@ async function toggleGalleryFavorite(image) {
     currentImage.favorite = data.favorite;
     updateDialogFavoriteButton(data.favorite);
   }
-  if (els.favoriteOnly.checked && !data.favorite) {
+  if ((els.favoriteOnly.checked && !data.favorite)||(galleryFacets.unfavorited&&data.favorite)) {
     const removedIndex = loadedGalleryIndex(image.id);
     removeGalleryCard(image.id);
     await refillGalleryIfNeeded();
-    if (currentImage?.id === image.id) {
+    if (els.imageDialog.open && currentImage?.id === image.id) {
       const replacement = loadedGalleryImages[removedIndex] || loadedGalleryImages[removedIndex - 1];
       if (replacement) await openImage(replacement.id);
       else els.imageDialog.close();
@@ -10433,7 +10834,7 @@ async function toggleGalleryFavorite(image) {
 
 async function deleteGalleryImageInline(image) {
   if (!(await confirmGalleryDelete('删除这张图片、缩略图和图库记录？'))) return;
-  const wasCurrent = currentImage?.id === image.id;
+  const wasCurrent = els.imageDialog.open && currentImage?.id === image.id;
   const wasLatest = $('#quickLatest')?.dataset.imageId === image.id;
   const oldIndex = loadedGalleryIndex(image.id);
   const replacement = loadedGalleryImages[oldIndex + 1] || loadedGalleryImages[oldIndex - 1] || null;
@@ -10451,7 +10852,7 @@ async function deleteGalleryImageInline(image) {
     const result = await api('/api/images/batch-delete', { method: 'POST', body: { ids: [image.id] } });
     refillGalleryIfNeeded().catch(() => {});
     applyGalleryDeleteResult(result, { updateLatest: wasLatest });
-    if (result?.trashed) { noteGalleryTrash({ trashCount: result.trashCount }); trashedToast([image.id]); }
+    if (result?.trashed) { noteGalleryTrash({ trashCount: result.trashCount }); trashedToast(result.deletedIds || []); }
     else toast(`图片已删除。${galleryExamplesSuffix(Number(result?.deletedExamples) || 0)}`, 'success');
   } catch (error) {
     restoreCleanupDeletedSummary({ image, index: oldIndex, wasLatest });
@@ -10489,6 +10890,7 @@ async function deleteSelectedGallery() {
     if (latestResult?.trashed) { noteGalleryTrash({ trashCount: latestResult.trashCount }); trashedToast(movedIds); }
     else toast(`已删除 ${handled} 张图片。${galleryExamplesSuffix(examplesRemoved)}`, 'success');
   } catch (error) {
+    if (movedIds.length && latestResult?.trashed) trashedToast(movedIds);
     toast(`已完成 ${handled} 张，剩余图片保持选中：${error.message}`, 'error');
   } finally {
     if (els.galleryDeleteSelected) els.galleryDeleteSelected.disabled = false;
@@ -10506,6 +10908,7 @@ async function resetGallery(switchTab = false) {
   galleryPage = 1;
   galleryEpoch += 1;
   pendingGalleryImages.clear();
+  pendingGalleryOverflow=false;
   pendingGallerySnapshotCursor = '';
   galleryNewImageCount = 0;
   renderGalleryNewImagesNotice();
@@ -10521,6 +10924,7 @@ async function resetGallery(switchTab = false) {
   galleryMasonryColumnCount = 0;
   selectedGalleryIds.clear();
   els.galleryGrid.innerHTML = '';
+  if(galleryFacetKeys.some(key=>galleryFacets[key]))els.galleryGrid.textContent='正在筛选本机图片…';
   els.galleryGrid.classList.add('empty-state');
   updateGallerySelectionUi();
   await loadGallery();
@@ -10555,12 +10959,14 @@ function renderQuickLatest(image) {
 function renderGalleryNewImagesNotice() {
   if (!els.galleryNewImagesButton) return;
   els.galleryNewImagesButton.classList.toggle('hidden', galleryNewImageCount <= 0);
-  els.galleryNewImagesButton.textContent = galleryNewImageCount > 0 ? `载入新图 ${galleryNewImageCount}` : '载入新图';
+  els.galleryNewImagesButton.textContent = galleryNewImageCount > 0 ? `载入新图 ${galleryNewImageCount}${pendingGalleryOverflow?'+':''}` : '载入新图';
 }
 
 function galleryHasActiveFilters() {
   return Boolean(
     els.favoriteOnly?.checked
+    || galleryFacets.unfavorited
+    || galleryFacetKeys.some(key=>galleryFacets[key])
     || String(els.gallerySearch?.value || '').trim()
     || String(els.galleryAgeFilter?.value || 'all') !== 'all'
   );
@@ -10590,6 +10996,10 @@ function loadPendingGalleryImages({ force = false } = {}) {
   if (!pendingGalleryImages.size || galleryScope === 'trash') return false;
   if (galleryHasActiveFilters() || galleryWindowStart !== 0) return false;
   if (!force && !canAutoLoadPendingGalleryImages()) return false;
+  if(pendingGalleryOverflow){
+    void resetGallery().catch(error=>toast(error.message,'error'));
+    return true;
+  }
 
   const knownIds = new Set(loadedGalleryImages.map(image => image.id));
   const images = [...pendingGalleryImages.values()]
@@ -10612,6 +11022,12 @@ function loadPendingGalleryImages({ force = false } = {}) {
   if (pendingGallerySnapshotCursor) gallerySnapshotCursor = pendingGallerySnapshotCursor;
   pendingGallerySnapshotCursor = '';
   prependGalleryMasonryCards(images);
+  if(enhancedGallery&&loadedGalleryImages.length>GALLERY_DOM_LIMIT&&!gallerySelectionMode){
+    releaseGalleryCards(loadedGalleryImages.splice(GALLERY_DOM_LIMIT));
+    galleryLoaded=loadedGalleryImages.length;
+    galleryCursor=encodeGalleryCursor(loadedGalleryImages.at(-1));galleryHasMore=true;
+    els.loadMoreButton.classList.remove('hidden');
+  }
   renderGalleryResultSummary();
   updateGallerySelectionUi();
   syncDialogNavigation();
@@ -10689,7 +11105,101 @@ function syncGalleryScopeControls() {
   // The bin view keeps the grid but not the list's search, time filter, batch modes or storage line.
   document.querySelector('#galleryTab .gallery-panel')?.classList.toggle('is-trash', galleryScope === 'trash');
   const bar = $('#galleryTrashBar'); if (bar) bar.hidden = galleryScope !== 'trash';
+  if(galleryScope!=='trash')$('#galleryTrashPager')?.classList.add('hidden');
   renderGalleryTrashButton();
+}
+
+function syncGalleryFilterLabel() {
+  const button=$('#galleryAdvancedFilters');
+  if(!button)return;
+  const count=galleryFacetKeys.filter(key=>galleryFacets[key]).length+Number(els.favoriteOnly.checked||galleryFacets.unfavorited);
+  button.textContent=count?`筛选 ${count}`:'筛选';
+  button.classList.toggle('active',count>0);
+}
+
+function addGalleryModelOptions(select, models) {
+  const known = new Set(Array.from(select.options, option => option.value));
+  for (const id of models) {
+    if (!id || known.has(id)) continue;
+    select.add(new Option(modelDisplayName(id) || id, id));
+    known.add(id);
+  }
+}
+
+function storeGalleryModel() {
+  const quick = $('#galleryModelFilter');
+  addGalleryModelOptions(quick, [galleryFacets.model]);
+  quick.value = galleryFacets.model;
+  try { localStorage.setItem(galleryModelKey, galleryFacets.model); } catch {}
+}
+
+function openGalleryFilters() {
+  const {dialog,body}=creationDialog('图库筛选','GALLERY FILTERS',{small:true});
+  dialog.dataset.galleryFilters='';
+  const controls={};
+  function field(label,control){
+    control.setAttribute('aria-label',label);
+    const wrap=document.createElement('label');wrap.className='material-field';wrap.textContent=label;wrap.append(control);body.append(wrap);
+  }
+  const model=controls.model=document.createElement('select');
+  model.add(new Option('全部模型',''));model.add(new Option('未知模型','unknown'));
+  addGalleryModelOptions(model, [...NAI_MODEL_IDS, galleryFacets.model]);
+  model.value = galleryFacets.model;
+  field('模型',model);
+  for(const [key,label,placeholder] of [
+    ['role','角色','角色名或角色正向标签'],
+    ['artist','画师','画师名，例如 wlop'],
+    ['positive','正向提示词','多个词用逗号分隔']
+  ]){
+    const input=controls[key]=document.createElement('input');
+    input.type='search';input.maxLength=160;input.placeholder=placeholder;input.value=galleryFacets[key];field(label,input);
+  }
+  const favorite=document.createElement('select');
+  for(const [value,label] of [['all','全部'],['only','已收藏'],['no','未收藏']])favorite.add(new Option(label,value));
+  favorite.value=els.favoriteOnly.checked?'only':galleryFacets.unfavorited?'no':'all';
+  field('收藏状态',favorite);
+  const note=document.createElement('p');note.className='hint';
+  note.textContent='各条件同时生效。日期和文件夹沿用图库顶部的选择。';
+  const actions=document.createElement('div');actions.className='material-tools';
+  function submit(clear=false){
+    for(const key of galleryFacetKeys)galleryFacets[key]=clear?'':controls[key].value.trim();
+    storeGalleryModel();
+    els.favoriteOnly.checked=!clear&&favorite.value==='only';
+    galleryFacets.unfavorited=!clear&&favorite.value==='no';
+    syncGalleryFilterLabel();dialog.close();
+    resetGallery().catch(error=>toast(error.message,'error'));
+  }
+  for(const [label,clear] of [['清除筛选',true],['应用筛选',false]]){
+    const button=document.createElement('button');button.type='button';button.className=clear?'ghost':'primary';
+    button.textContent=label;button.onclick=()=>submit(clear);actions.append(button);
+  }
+  body.append(note,actions);dialog.showModal();
+  api('/api/gallery/models').then(({ models }) => {
+    if (dialog.open) addGalleryModelOptions(model, models || []);
+    addGalleryModelOptions($('#galleryModelFilter'), models || []);
+  }).catch(()=>{});
+}
+
+async function openGalleryJob() {
+  const id=currentImage?.id;
+  if(!id)return;
+  const {dialog,body}=creationDialog('生成任务','GENERATION TASK');
+  dialog.dataset.galleryJob='';
+  body.textContent='正在读取任务记录…';dialog.showModal();
+  try{
+    const {job,logs}=await api(`/api/images/${encodeURIComponent(id)}/job`);
+    if(!dialog.open)return;
+    if(!job){body.textContent='本机没有这张图片的关联任务记录。';return;}
+    const facts=[
+      ['状态',statusLabel(job.status)],['Seed',job.seed],['批次位置',job.position],['请求次数',job.attempts],
+      ['入队时间',job.created_at?formatDate(job.created_at):'未知'],
+      ['开始时间',job.started_at?formatDate(job.started_at):'未知'],
+      ['完成时间',job.finished_at?formatDate(job.finished_at):'未知'],
+      ['任务编号',job.id],['批次编号',job.batch_id]
+    ];
+    body.innerHTML=facts.map(([label,value])=>`<div class="meta-row"><span>${escapeHtml(label)}</span><code>${escapeHtml(value??'未知')}</code></div>`).join('')+
+      `<h3>任务日志</h3>${logs.length?logs.map(log=>`<div class="queue-log-row"><time>${escapeHtml(queueLogClock(log.created_at))}</time><span>${escapeHtml(queuePhaseLabel(log.phase))}</span><div class="queue-log-message">${escapeHtml(log.message||'')}</div></div>`).join(''):'<p class="hint">没有保留这次任务的日志。</p>'}`;
+  }catch(error){if(dialog.open)body.textContent=`读取任务失败：${error.message}`;}
 }
 
 function galleryMasonryTargetCount() {
@@ -10710,13 +11220,6 @@ function resetGalleryMasonryColumns(count = galleryMasonryTargetCount()) {
   els.galleryGrid.style.setProperty('--gallery-column-count', String(count));
 }
 
-function appendGalleryMasonryCard(image) {
-  if (els.galleryGrid.classList.contains('empty-state') || !galleryMasonryColumns.length || galleryMasonryColumns.some(column => !column.isConnected)) resetGalleryMasonryColumns();
-  const card = createGalleryCard(image);
-  els.galleryGrid.append(card);
-  return card;
-}
-
 function prependGalleryMasonryCards(images) {
   if (!images.length) return;
   if (els.galleryGrid.classList.contains('empty-state') || !galleryMasonryColumns.length || galleryMasonryColumns.some(column => !column.isConnected)) {
@@ -10731,6 +11234,7 @@ function prependGalleryMasonryCards(images) {
 // The empty message says which list is empty and how to fill it, so an empty
 // rotation view is not mistaken for a broken gallery.
 function galleryEmptyMessage() {
+  if (galleryFoldersUI && galleryFoldersUI.current() !== 'all') return '此文件夹暂无符合条件的图片。';
   if (galleryScope === 'iteration') return '还没有迭代实验图。DSH 调词、画师组合与参数测试生成的图会单独保存在这里。';
   return galleryScope === 'rotation'
     ? '还没有例图样本。在画师库里打开「画师例图生成」、保存基准后开始一批，生成的图会出现在这里，不会进入常规作品。'
@@ -10747,7 +11251,9 @@ function rebuildGalleryMasonry() {
     return;
   }
   resetGalleryMasonryColumns();
-  for (const image of loadedGalleryImages) appendGalleryMasonryCard(image);
+  const fragment=document.createDocumentFragment();
+  for (const image of loadedGalleryImages) fragment.append(createGalleryCard(image));
+  els.galleryGrid.append(fragment);
   updateGallerySelectionUi();
 }
 
@@ -10755,7 +11261,10 @@ function syncGalleryMasonryForViewport() {
   if (galleryScope === 'trash') return; // the bin view lays out its own grid
   if (!loadedGalleryImages.length) return;
   const nextCount = galleryMasonryTargetCount();
-  if (nextCount !== galleryMasonryColumnCount) rebuildGalleryMasonry();
+  if (nextCount !== galleryMasonryColumnCount) {
+    galleryMasonryColumnCount=nextCount;
+    els.galleryGrid.style.setProperty('--gallery-column-count',String(nextCount));
+  }
 }
 
 function detachGalleryCard(id) {
@@ -10772,7 +11281,7 @@ function createGalleryCard(image) {
   const imageWidth = Math.max(1, Math.trunc(Number(image.width) || 1));
   const imageHeight = Math.max(1, Math.trunc(Number(image.height) || imageWidth));
   card.innerHTML = `
-    <img src="${image.thumbUrl}" width="${imageWidth}" height="${imageHeight}" loading="lazy" decoding="async" alt="NovelAI 生成图片">
+    <img src="${image.thumbUrl}" width="${imageWidth}" height="${imageHeight}" loading="lazy" decoding="async" fetchpriority="low" alt="NovelAI 生成图片">
     <button class="gallery-delete-button" type="button" aria-label="删除图片">×</button>
     <button class="gallery-favorite-button ${image.favorite ? 'active' : ''}" type="button" aria-label="${image.favorite ? '取消收藏' : '收藏'}">${image.favorite ? '★' : '☆'}</button>
     <button class="gallery-check hidden" type="button" aria-label="选择图片">○</button>
@@ -10818,6 +11327,7 @@ function createGalleryCard(image) {
     toggleGallerySelection(image.id);
   });
   card.addEventListener('click', event => {
+    if (event.defaultPrevented || event.target.closest('button, a, input, select')) return;
     if (gallerySelectionMode) {
       event.preventDefault();
       toggleGallerySelection(image.id);
@@ -10831,11 +11341,14 @@ function createGalleryCard(image) {
 function galleryQueryParams(extra = {}) {
   const params = new URLSearchParams({
     limit: String(extra.limit || 30),
-    favorite: els.favoriteOnly.checked ? '1' : '0',
+    favorite: els.favoriteOnly.checked ? '1' : galleryFacets.unfavorited ? 'no' : '0',
     // The two views are separate lists over the same table. Rotation samples never
     // appear in the ordinary gallery, and vice versa.
     kind: galleryScope
   });
+  if (galleryFoldersUI) params.set('folder', galleryFoldersUI.current());
+  if(enhancedGallery)for(const key of galleryFacetKeys)if(galleryFacets[key])params.set(key,galleryFacets[key]);
+  if(enhancedGallery&&extra.cursor&&gallerySnapshotCursor)params.set('count','0');
   if (Object.prototype.hasOwnProperty.call(extra, 'cursor')) params.set('cursor', String(extra.cursor || ''));
   if (Object.prototype.hasOwnProperty.call(extra, 'offset')) params.set('offset', String(Math.max(0, Number(extra.offset) || 0)));
   if (gallerySnapshotCursor) params.set('snapshot', gallerySnapshotCursor);
@@ -10847,6 +11360,8 @@ function galleryQueryParams(extra = {}) {
 }
 
 function renderGalleryResultSummary() {
+  const earlier=$('#loadEarlierGallery');
+  earlier?.classList.toggle('hidden',!enhancedGallery||galleryScope==='trash'||galleryWindowStart<=0||gallerySelectionMode||galleryCleanupMode);
   if (!els.galleryResultSummary) return;
   if (!galleryTotal || !galleryLoaded) {
     els.galleryResultSummary.textContent = `${galleryTotal || 0} 张`;
@@ -10858,15 +11373,28 @@ function renderGalleryResultSummary() {
 }
 
 function trimGalleryDomWindow() {
-  if (loadedGalleryImages.length <= GALLERY_DOM_LIMIT || gallerySelectionMode) return;
+  if (loadedGalleryImages.length <= GALLERY_DOM_LIMIT || (!enhancedGallery&&gallerySelectionMode)) return;
   if (cleanupPendingDeletes.length || cleanupInFlightCount) return;
   const currentIndex = els.imageDialog?.open && currentImage ? loadedGalleryIndex(currentImage.id) : -1;
   const overflow = loadedGalleryImages.length - GALLERY_DOM_LIMIT;
   const removableBeforeCurrent = currentIndex >= 0 ? Math.max(0, currentIndex - 30) : overflow;
-  const removeCount = Math.min(overflow, removableBeforeCurrent);
+  const columns=Math.max(1,galleryMasonryColumnCount);
+  const removeCount = Math.floor(Math.min(overflow, removableBeforeCurrent)/columns)*columns;
   if (removeCount <= 0) return;
+  const visible=activeMainTab==='gallery'&&!els.imageDialog.open;
+  const anchor=visible?[...els.galleryGrid.children].slice(removeCount).find(card=>{
+    const box=card.getBoundingClientRect();return box.bottom>120&&box.top<window.innerHeight;
+  }):null;
+  const anchorY=anchor?.getBoundingClientRect().top;
   const removed = loadedGalleryImages.splice(0, removeCount);
-  for (const image of removed) {
+  releaseGalleryCards(removed);
+  galleryWindowStart += removeCount;
+  galleryLoaded = loadedGalleryImages.length;
+  if(anchor)window.scrollBy({top:anchor.getBoundingClientRect().top-anchorY,behavior:'instant'});
+}
+
+function releaseGalleryCards(images) {
+  for (const image of images) {
     detachGalleryCard(image.id);
     imageDetailCache.delete(image.id);
     const previewEntry = imagePreviewCache.get(image.id);
@@ -10874,8 +11402,6 @@ function trimGalleryDomWindow() {
     if (previewEntry?.url) URL.revokeObjectURL(previewEntry.url);
     imagePreviewCache.delete(image.id);
   }
-  galleryWindowStart += removeCount;
-  galleryLoaded = loadedGalleryImages.length;
 }
 
 async function loadGalleryWindow(targetIndex) {
@@ -10890,7 +11416,7 @@ async function loadGalleryWindow(targetIndex) {
   try {
     const data = await api(`/api/images?${params.toString()}`);
     if (epoch !== galleryEpoch) return null;
-    galleryTotal = data.total;
+    if(data.total!=null)galleryTotal = data.total;
     noteGalleryTrash(data);
     galleryWindowStart = Number(data.offset || 0);
     galleryCursor = String(data.nextCursor || '');
@@ -10932,7 +11458,7 @@ async function loadGallery() {
     els.loadMoreButton.disabled = true;
     const data = await api(`/api/images?${params.toString()}`);
     if (epoch !== galleryEpoch) return;
-    galleryTotal = data.total;
+    if(data.total!=null)galleryTotal = data.total;
     noteGalleryTrash(data);
     galleryCursor = String(data.nextCursor || '');
     gallerySnapshotCursor = String(data.snapshotCursor || gallerySnapshotCursor || '');
@@ -10947,11 +11473,16 @@ async function loadGallery() {
       resetGalleryMasonryColumns();
     }
     const knownIds = new Set(loadedGalleryImages.map(item => item.id));
+    const fragment=document.createDocumentFragment();
     for (const image of data.images) {
       if (knownIds.has(image.id)) continue;
       loadedGalleryImages.push(image);
       knownIds.add(image.id);
-      appendGalleryMasonryCard(image);
+      fragment.append(createGalleryCard(image));
+    }
+    if(fragment.childElementCount){
+      if(els.galleryGrid.classList.contains('empty-state')||!galleryMasonryColumns.length)resetGalleryMasonryColumns();
+      els.galleryGrid.append(fragment);
     }
     trimGalleryDomWindow();
     galleryLoaded = loadedGalleryImages.length;
@@ -10968,8 +11499,10 @@ async function loadGallery() {
   return request;
 }
 
+let imageOpenRevision = 0;
 async function openImage(id) {
   if (!id) return;
+  const revision = ++imageOpenRevision;
   imageViewer?.setImage(id);
   const summary = loadedGalleryImage(id);
   const cached = imageDetailCache.get(id)?.data || null;
@@ -10992,7 +11525,7 @@ async function openImage(id) {
   }
 
   const image = cached || await fetchImageDetail(id);
-  if (currentImage?.id && currentImage.id !== id) return image;
+  if (revision !== imageOpenRevision || !els.imageDialog.open || currentImage?.id !== id) return image;
   currentImage = { ...(summary || {}), ...image };
   if (els.dialogDownload) els.dialogDownload.disabled = !currentImage.originalUrl;
   els.dialogNote.value = currentImage.note || '';
@@ -11361,7 +11894,7 @@ function restoreImageState() {
   }
   els.imageDialog.close();
   switchTabTo('editor');
-  toast(withArtistCheckNote('已恢复该图片的创作参数；当前通道与 Token 保持不变。'), 'success');
+  toast(withArtistCheckNote('已恢复图片参数', true), 'success', { group: 'restore-parameters' });
 }
 
 async function switchFavorite() {
@@ -11395,7 +11928,7 @@ async function deleteCurrentImage() {
       if (fallback) openImage(fallback.id).catch(error => toast(error.message, 'error'));
     }
     applyGalleryDeleteResult(result, { updateLatest: wasLatest });
-    if (result?.trashed) { noteGalleryTrash({ trashCount: result.trashCount }); trashedToast([deleting.id]); }
+    if (result?.trashed) { noteGalleryTrash({ trashCount: result.trashCount }); trashedToast(result.deletedIds || []); }
     else toast(`${replacement ? '图片已删除，已立即顺延。' : '图片已删除。'}${galleryExamplesSuffix(Number(result?.deletedExamples) || 0)}`, 'success');
   } catch (error) {
     restoreCleanupDeletedSummary({ image: deleting, index: oldIndex, wasLatest });
@@ -11496,13 +12029,15 @@ function openFeatureMap() {
   document.getElementById('openFeatureMapButton')?.classList.remove('is-new');
   document.body.classList.remove('feature-map-new');
   const dialog = document.getElementById('featureMapDialog');
-  if (dialog && !dialog.open) dialog.showModal();
+  if (dialog && !dialog.open) { dialog.showModal(); refreshHelpBalance(); }
 }
 
 function switchTabTo(name) {
   if (name === 'artists' && !artistLibraryAvailable) return toast('本机画师栏尚未接入。');
   if (name === 'storm' && !stormAvailable) return toast('此版本未包含 Storm 工作台。');
   if (name === activeMainTab && document.querySelector(`#${name}Tab`)?.classList.contains('active')) return;
+  if (pendingPromptConflict && name !== 'editor') { resolvePromptConflict(); return; }
+  if (name !== 'editor' && directPromptEdited) compilePromptToPreview(true);
   if (!tabScrollPositions[name] && tabScrollPositions[name] !== 0) tabScrollPositions[name] = 0;
   if (activeMainTab && activeMainTab !== name) tabScrollPositions[activeMainTab] = window.scrollY;
   if (activeMainTab === 'codex' && name !== 'codex') { codexPanel.closeDetail(); referenceHub.hide(window.scrollY); }
@@ -11516,7 +12051,10 @@ function switchTabTo(name) {
   // The reverse dock follows the page (taggerPanel is created at start-up, before any tab change).
   if (typeof taggerPanel !== 'undefined') taggerPanel.syncDock();
   els.floatingGenerateBar?.classList.toggle('hidden', name !== 'editor');
-  if (name === 'gallery' && !galleryLoaded) resetGallery(false);
+  if (name === 'gallery' && galleryFoldersUI && !galleryFoldersUI.isReady()) {
+    galleryFoldersUI.load().then(() => resetGallery(false)).catch(error => toast(`读取文件夹失败：${error.message}`, 'error'));
+  }
+  else if (name === 'gallery' && !galleryLoaded) resetGallery(false);
   else if (name === 'gallery') requestAnimationFrame(() => {
     syncGalleryMasonryForViewport();
     tryAutoLoadPendingGalleryImages();
@@ -11580,6 +12118,16 @@ function addAgentTextToSemanticTarget(text) {
 }
 
 function initBindings() {
+  if (globalThis.NAI_RUNTIME?.galleryFolders) {
+    $('#galleryFolderControls').hidden = false;
+    galleryFoldersUI = createGalleryFoldersUI({ api, toast, onChanged: async () => {
+      imageDetailCache.clear();
+      if (els.imageDialog?.open) els.imageDialog.close();
+      await resetGallery(false);
+    } });
+    $('#galleryOrganizeSelected').onclick = () => galleryFoldersUI.assign([...selectedGalleryIds]).catch(error => toast(error.message, 'error'));
+    $('#dialogOrganize').onclick = () => { if (currentImage?.id) galleryFoldersUI.assign([currentImage.id], currentImage.folderIds || []).catch(error => toast(error.message, 'error')); };
+  }
   document.addEventListener('input', event => { if (event.target.closest?.('.tag-add')) syncWholeAddButtons(); });
   document.addEventListener('click', event => { if (event.target.closest?.('.tag-add')) requestAnimationFrame(syncWholeAddButtons); });
   document.addEventListener('keydown', event => { if (event.key === 'Enter' && event.target.closest?.('.tag-add')) requestAnimationFrame(syncWholeAddButtons); });
@@ -11637,6 +12185,8 @@ function initBindings() {
   document.body.classList.toggle('feature-map-new', featureMapButton?.classList.contains('is-new') === true);
   featureMapButton?.addEventListener('click', openFeatureMap);
   $('#closeFeatureMap')?.addEventListener('click', () => $('#featureMapDialog')?.close());
+  $('#helpBalance .balance-refresh')?.addEventListener('click', refreshHelpBalance);
+  $('#featureMapDialog')?.addEventListener('close', () => { if (!$('#featureMapDialog').open) helpBalanceRevision++; });
   $('#featureMapDialog')?.addEventListener('click', event => { if (event.target === $('#featureMapDialog')) $('#featureMapDialog').close(); });
   $('#closeSettingsButton')?.addEventListener('click', () => $('#settingsDialog')?.close());
   // New layout: 退出 lives in settings, away from the everyday top-bar buttons.
@@ -11752,7 +12302,15 @@ function initBindings() {
     els.installButton?.classList.remove('hidden');
   });
 
-  els.promptPreview.addEventListener('input', () => { directPromptEdited = true; appState.prompt = els.promptPreview.value; updatePromptModeHint(); autoGrowTextarea(els.promptPreview); syncV5PromptBudget(els.promptPreview.value); });
+  els.promptPreview.addEventListener('input', () => {
+    if (pendingPromptConflict) { resolvePromptConflict(); return; }
+    const raw = els.promptPreview.value;
+    if (!textEditBaseline) textEditBaseline = structuredClone({ groups: appState.groups, characters: appState.characters });
+    directPromptEdited = true;
+    tagHistory.mergeKey = 'prompt-text';
+    asOneHistoryStep(() => synchronizeTextPrompt(raw));
+    updatePromptModeHint(); autoGrowTextarea(els.promptPreview); syncV5PromptBudget(raw); updatePromptMeter(); scheduleDraftSave();
+  });
   els.negativePrompt.addEventListener('input', () => { appState.negativePrompt = els.negativePrompt.value; autoGrowTextarea(els.negativePrompt); updatePromptPreviewFromStructure(); updateEditorModuleCounts(); });
   window.addEventListener('resize', debounce(() => {
     autoGrowTextarea(els.promptPreview);
@@ -12087,11 +12645,13 @@ function initBindings() {
   $('#smartImportPromptButton').addEventListener('click', () => importPromptToCards(true));
   $('#importPromptButton').addEventListener('click', () => importPromptToCards(false));
   $('#syncPromptButton').addEventListener('click', () => {
+    if (pendingPromptConflict) { resolvePromptConflict(); return; }
     directPromptEdited = false;
     compilePromptToPreview(true);
     toast('已用 Tag 卡片重新编译 Prompt。', 'success');
   });
   $('#clearTagsButton').addEventListener('click', async () => {
+    if (pendingPromptConflict) { resolvePromptConflict(); return; }
     if (!(await confirmAction('清空全部 Tag？', { confirmLabel: '清空', danger: true }))) return;
     for (const [key] of GROUP_DEFS) appState.groups[key] = [];
     appState.characters = [];
@@ -12364,8 +12924,57 @@ function initBindings() {
   $('#queueRerouteButton')?.addEventListener('click', openQueueRouteMenu);
   $('#queueCancelAllButton')?.addEventListener('click', () => cancelAllQueued().catch(error => toast(error.message, 'error')));
   $('#queueClearFailedButton')?.addEventListener('click', () => deleteFailedQueueRecords().catch(error => toast(error.message, 'error')));
-  els.loadMoreButton.addEventListener('click', loadGallery);
-  els.favoriteOnly.addEventListener('change', () => resetGallery(false).catch(error => toast(error.message, 'error')));
+  els.loadMoreButton.addEventListener('click', () => loadGallery().catch(error=>toast(error.message,'error')));
+  els.favoriteOnly.addEventListener('change', () => {
+    galleryFacets.unfavorited=false;syncGalleryFilterLabel();
+    resetGallery(false).catch(error => toast(error.message, 'error'));
+  });
+  if(enhancedGallery){
+    const model = $('#galleryModelFilter');
+    model.add(new Option('未知模型', 'unknown'));
+    addGalleryModelOptions(model, [...NAI_MODEL_IDS, galleryFacets.model]);
+    model.value = galleryFacets.model;
+    model.classList.remove('hidden');
+    model.addEventListener('focus', () => {
+      api('/api/gallery/models').then(({ models }) => addGalleryModelOptions(model, models || [])).catch(() => {});
+    });
+    model.addEventListener('change', () => {
+      galleryFacets.model = model.value;
+      storeGalleryModel();
+      syncGalleryFilterLabel();
+      resetGallery(false).catch(error => toast(error.message, 'error'));
+    });
+    syncGalleryFilterLabel();
+    $('#galleryAdvancedFilters')?.classList.remove('hidden');
+    $('#galleryAdvancedFilters')?.addEventListener('click',openGalleryFilters);
+    $('#dialogGalleryJob')?.addEventListener('click',()=>{void openGalleryJob();});
+    $('#loadEarlierGallery')?.addEventListener('click',async event=>{
+      const button=event.currentTarget;button.disabled=true;
+      try{await loadGalleryWindow(Math.max(0,galleryWindowStart-20));els.galleryGrid.scrollIntoView({block:'start'});}
+      catch(error){toast(error.message,'error');}
+      finally{button.disabled=false;}
+    });
+    $('#galleryTrashDaysField')?.classList.remove('hidden');
+    for(const [id,direction] of [['galleryTrashPrevious',-1],['galleryTrashNext',1]])$(`#${id}`)?.addEventListener('click',async event=>{
+      event.currentTarget.disabled=true;
+      galleryTrashOffset=Math.max(0,galleryTrashOffset+TRASH_PAGE_SIZE*direction);
+      await renderTrashView();
+      $('#galleryTrashBar')?.scrollIntoView({block:'start'});
+    });
+    $('#galleryTrashDays')?.addEventListener('change',async event=>{
+      const select=event.currentTarget,days=Number(select.value),previous=galleryTrashDays;
+      select.disabled=true;
+      try{
+        if(days<previous&&!await confirmAction('缩短后，已超过新期限的图片会在下次自动清理时彻底删除。保留期限从原删除时间算起。',{title:'缩短回收站保留时间',confirmLabel:'确认缩短'})){
+          select.value=String(previous);return;
+        }
+        const saved=await api('/api/images/trash/settings',{method:'PUT',body:{days}});
+        galleryTrashDays=saved.days;
+        await renderTrashView();
+      }catch(error){select.value=String(galleryTrashDays);toast(error.message,'error');}
+      finally{select.disabled=false;}
+    });
+  }
   els.galleryAgeFilter?.addEventListener('change', () => {
     syncGalleryTimeControls();
     resetGallery(false).catch(error => toast(error.message, 'error'));
@@ -12376,6 +12985,7 @@ function initBindings() {
     const next = ['rotation', 'iteration', 'trash'].includes(scope) ? scope : 'gallery';
     if (next === galleryScope) return;
     galleryScope = next;
+    if(next==='trash'){galleryTrashOffset=0;galleryEpoch++;}
     syncGalleryScopeControls();
     (next === 'trash' ? renderTrashView() : resetGallery(false)).catch(error => toast(error.message, 'error'));
   };
@@ -12428,6 +13038,7 @@ function initBindings() {
   els.galleryClearSelection?.addEventListener('click', () => { selectedGalleryIds.clear(); updateGallerySelectionUi(); });
   els.galleryDeleteSelected?.addEventListener('click', () => deleteSelectedGallery().catch(error => toast(error.message, 'error')));
   $('#galleryDownloadSelected')?.addEventListener('click', () => openDownloadChoice([...selectedGalleryIds]));
+  $('#galleryCompareSelected')?.addEventListener('click',()=>imageComparison.open([...selectedGalleryIds]).catch(error=>toast(error.message,'error')));
   $('#galleryCancelDownload')?.addEventListener('click', () => { imageDownloadCancelled = true; $('#galleryCancelDownload').disabled = true; });
   els.cleanupUndoButton?.addEventListener('click', () => undoCleanupDelete().catch(error => toast(error.message, 'error')));
   els.cleanupDeleteButton?.addEventListener('click', () => deleteCleanupCurrentImage().catch(error => toast(error.message, 'error')));
@@ -12473,13 +13084,39 @@ function initBindings() {
   });
   $('#closeInspectDialog')?.addEventListener('click', closeInspectDialog);
   // Esc / the system back gesture close the dialog natively: a read still running is cancelled too.
-  els.inspectDialog?.addEventListener('close', () => inspectAbort?.abort());
+  els.inspectDialog?.addEventListener('close', () => {
+    if(!els.inspectDialog.open)closeInspectDialog();
+  });
   $('#inspectPromptOnly')?.addEventListener('click', () => {
     restoreInspection(false).catch(error => toast(error.message, 'error'));
   });
   $('#inspectRestoreAll')?.addEventListener('click', () => {
     restoreInspection(true).catch(error => toast(error.message, 'error'));
   });
+  $('#inspectSelectiveImport')?.addEventListener('click',()=>{
+    try{openAdvancedImageImport(currentInspection);}catch(error){toast(error.message,'error');}
+  });
+  $('#inspectCopyJson')?.addEventListener('click',async()=>{
+    try{await navigator.clipboard.writeText(els.inspectRawParameters.textContent);toast('已复制元数据 JSON。','success');}
+    catch{toast('无法访问剪贴板。','error');}
+  });
+  $('#inspectSaveClean')?.addEventListener('click',async event=>{
+    const button=event.currentTarget,file=currentInspectionFile;if(!file)return;
+    button.disabled=true;
+    try{
+      const copy=await cleanedImageCopy(file);
+      if(await globalThis.NAI_RUNTIME.exportBlob(copy,`${file.name.replace(/\.[^.]+$/,'').slice(0,80)||'image'}-clean.png`))toast('已另存副本，原图保持不变。','success');
+    }catch(error){toast(error.message,'error');}
+    finally{button.disabled=false;}
+  });
+  if(workspaceLibrary){
+    const button=$('#gallerySelectiveImport');button?.classList.remove('hidden');
+    button?.addEventListener('click',()=>{
+      let raw=currentImage?.params;
+      try{if(typeof currentImage?.params_json==='string')raw=JSON.parse(currentImage.params_json);}catch{}
+      try{openAdvancedImageImport(raw,{snapshot:true});}catch(error){toast(error.message,'error');}
+    });
+  }
   els.inspectDialog?.addEventListener('click', event => { if (event.target === els.inspectDialog) closeInspectDialog(); });
 
   $('#closeDialogButton').addEventListener('click', () => {
@@ -12496,7 +13133,10 @@ function initBindings() {
     updateGallerySelectionUi();
     settleCleanupDeletes().then(tryAutoLoadPendingGalleryImages).catch(() => {});
   });
-  els.imageDialog?.addEventListener('close', () => window.setTimeout(tryAutoLoadPendingGalleryImages, 0));
+  els.imageDialog?.addEventListener('close', () => {
+    if (!els.imageDialog.open) { currentImage = null; imageOpenRevision++; cancelScheduledPreviewPrefetch(); }
+    window.setTimeout(tryAutoLoadPendingGalleryImages, 0);
+  });
   window.addEventListener('scroll', () => {
     if (activeMainTab === 'gallery' && pendingGalleryImages.size) tryAutoLoadPendingGalleryImages();
   }, { passive: true });
@@ -12677,6 +13317,48 @@ function initBindings() {
   els.storageAuditButton?.addEventListener('click', () => runStorageAudit());
   $('#closeJsonDialog').addEventListener('click', () => els.jsonDialog.close());
   $('#closeSchemeDialog')?.addEventListener('click', () => els.schemeDialog?.close());
+  $('#creationTools')?.classList.toggle('hidden',!workspaceLibrary);
+  if(inspirationLibrary) {
+    const button=$('#openInspirationLibrary');button?.classList.remove('hidden');button?.addEventListener('click',inspirationLibrary.open);
+  }
+  if(globalThis.NAI_RUNTIME?.portableBackup) {
+    const button=$('#openPortableBackup');button?.classList.remove('hidden');
+    button?.addEventListener('click',()=>openPortableBackupPanel({api,toast,flush:async()=>{
+      // The active workspace should be included at its latest durable revision.
+      if(maskDirty)throw new Error('当前有未保存的 Mask，请先保存后再备份。');
+      if(pendingPromptConflict)throw new Error('请先处理旧版提示词冲突。');
+      saveDraftNow();await workspaceLibrary?.flush();
+    },refresh:keys=>{
+      if(keys.includes('gallery'))Promise.resolve(galleryFoldersUI?.load()).then(()=>resetGallery(false)).catch(()=>{});
+      if(keys.includes('inspiration'))loadSchemes().catch(()=>{});
+    }}));
+  }
+  if(workspaceLibrary) {
+    const open=()=>workspaceLibrary.open().catch(error=>toast(error.message,'error'));
+    const button=$('#openWorkspaceLibrary');button?.classList.remove('hidden');button?.addEventListener('click',open);
+    const quick=document.createElement('button');quick.type='button';quick.id='workspaceQuickSwitch';quick.className='ghost creation-quick';
+    quick.textContent='工作区';quick.setAttribute('aria-label','切换创作工作区');quick.addEventListener('click',open);
+    $('#editorCommandBar')?.after(quick);
+    $('#workspaceMenuShortcut')?.classList.remove('hidden');
+    const saveMask=$('#saveWorkspaceMask');
+    saveMask?.classList.remove('hidden');
+    saveMask?.addEventListener('click',async()=>{
+      saveMask.disabled=true;
+      try {
+        if(maskDrawing||inpaintRegionDrag||focusedInpaintDraft)throw new Error('请先结束画笔操作或清除无效选区。');
+        if(maskDirty&&maskCanvasHasSelection())await uploadCurrentMask();
+        else if(maskDirty){
+          appState.imageWorkflow.maskImage=null;maskDirty=false;
+          if(els.maskStatus)els.maskStatus.textContent='已保存为空的 Mask。';
+          renderImageWorkflow();
+        }
+        saveDraftNow();
+        await workspaceLibrary.flush();
+        toast('已保存重绘编辑。','success');
+      }catch(error){toast(error.message,'error');}
+      finally{saveMask.disabled=false;}
+    });
+  }
   els.schemeDialog?.querySelectorAll('[data-scheme-restore-mode]').forEach(button => button.addEventListener('click', () => {
     if (!currentSchemeDetail) return;
     try { restoreSchemePartial(currentSchemeDetail, button.dataset.schemeRestoreMode); }
@@ -12757,9 +13439,25 @@ async function startApp(context = authContext) {
   if (editorFocusMode && activeEditorModule === 'all') activeEditorModule = 'scene';
   hydrateState(createDefaultState());
   restoreGenerationRoute();
-  restoreDraft();
+  if(workspaceLibrary) {
+    try {
+      const draft=readDraft();
+      // The legacy local draft is imported only when SQLite has no workspace.
+      // Default schemes stay templates and are still used for a fresh install.
+      const existing=await api('/api/workspaces');
+      if(!existing.activeId&&!draft)await loadSchemes({applyDefault:true});
+      const prior=draft?.workspace?{...draft.workspace,data:draft.data}:draft&&existing.activeId?{legacy:true}:null;
+      const state=await workspaceLibrary.init(draft?.data||serializeState(),prior);
+      hydrateState(withCurrentGenerationRoute(state),{preserveEmptyCharacters:true});
+      draftRestored=true;
+    }catch(error){
+      restoreDraft();
+      toast(`工作区未加载：${error.message}`,'error');
+    }
+  }else restoreDraft();
   applyEditorFocusMode();
   updateEditorModuleCounts();
+  if (galleryFoldersUI) await galleryFoldersUI.load().catch(error => toast(`读取文件夹失败：${error.message}`, 'error'));
   const dataLoads = [refreshJobs(), refreshSystem(), resetGallery(false), refreshTranslationStatus(), loadArtistIdentityIndex()];
   if (authContext.role === 'owner') dataLoads.push(loadSchemes({ applyDefault: true }), refreshProviderStatus(), refreshVisitorPasswordStatus());
   try { await Promise.all(dataLoads); }

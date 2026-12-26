@@ -563,7 +563,7 @@ function friendlyModel(value) {
   return MODEL_OPTIONS.find(([model]) => model === value)?.[1] || cleanText(value, 30) || '未知';
 }
 
-export function createArtistLibrary({ api, toast, addArtist, previewArtist, isReadOnly, canManage, mount, onNavigate, mountAutomation, onAnnotateExample, captureRotationState, rotationRoute: resolveRotationRoute } = {}) {
+export function createArtistLibrary({ api, toast, addArtist, previewArtist, saveInspiration, isReadOnly, canManage, mount, onNavigate, mountAutomation, onAnnotateExample, captureRotationState, rotationRoute: resolveRotationRoute } = {}) {
   if (typeof api !== 'function') throw new TypeError('createArtistLibrary requires api(url, options).');
   const parentToast = typeof toast === 'function' ? toast : () => {};
   const addToPrompt = typeof addArtist === 'function' ? addArtist : () => {};
@@ -3780,6 +3780,10 @@ export function createArtistLibrary({ api, toast, addArtist, previewArtist, isRe
     overview.addEventListener('click', () => openPanel(evidencePanel));
     vibeLine.append(overview);
     intro.append(coverEvidence, vibeLine, addArtist);
+    if(saveInspiration&&!readOnly()){
+      const save=button('收藏画风到灵感库','ghost');
+      save.addEventListener('click',()=>saveInspiration(profile.artist));intro.append(save);
+    }
     hero.append(cover, intro);
 
     

@@ -7,10 +7,12 @@
 - Run `npm ci` inside `app`, then `npm run android`.
 - Generated web assets, Gradle caches, APKs, SDK paths and signing files are ignored by Git.
 
-This source targets Android **0.7.0 preview**, versionCode **23**, application ID
-`app.naipocket.local`. It remains a preview: real-device behavior and paid
-generation have not been verified. Use the same release signing identity when
-updating a 0.1.0 installation; keep the original 0.1.0 APK/source pair intact.
+For **NAI Pocket Endfield 0.7.10-endfield.14** (versionCode 46, application ID
+`app.naipocket.local.experience`), run `npm run android:experience` inside `app`
+after installing dependencies. See [EXPERIENCE.md](EXPERIENCE.md) for installation
+and signing details. The standard Android build targets `app.naipocket.local`
+(0.7.10, versionCode 33). Each application requires its original signing identity
+for in-place upgrades.
 
 `npm run android:release` reads these optional environment variables:
 

@@ -45,14 +45,14 @@ export function createGenerationArchive({ store, files, images, ids, clock = { n
 }
 
 export function createBatchEnqueuer({ store, settings, ids, clock = { now: () => Date.now() }, ensureResources, sanitizeGenerationState, generationProvider, chooseSeed, appendJobLog }) {
-  return async function enqueueBatch(rawState, count) {
+  return async function enqueueBatch(rawState, count, folderId = null) {
     if (!Number.isInteger(count) || count < 1 || count > settings.maxBatchSize) throw new Error(`每批数量必须在 1–${settings.maxBatchSize} 之间。`);
     await ensureResources();
     const state = sanitizeGenerationState(rawState);
     await generationProvider(state.provider, state.officialAccountId);
     if (state.imageTool?.type && state.imageTool.type !== 'none' && state.provider !== 'official') throw new Error('NovelAI 官方图片工具不支持 RBQ 中转，请切换到官网 Token。');
     const batchId = ids.next(), now = clock.now(), json = JSON.stringify(state);
-    const rows = Array.from({ length: count }, (_, index) => ({ id: ids.next(), batchId, position: index + 1, json, seed: chooseSeed(state, index), now }));
+    const rows = Array.from({ length: count }, (_, index) => ({ id: ids.next(), batchId, position: index + 1, json, seed: chooseSeed(state, index), now, folderId }));
     await store.enqueue(rows, settings.maxQueueSize, appendJobLog);
     return { batchId, count };
   };

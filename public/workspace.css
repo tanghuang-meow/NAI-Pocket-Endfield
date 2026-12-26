@@ -403,3 +403,20 @@ dialog:not(.artist-library-dialog) { color: var(--text); }
     content: "";
   }
 }
+.creation-dialog .material-header { padding-inline:12px; }
+.creation-dialog .material-header h2 { overflow-wrap:anywhere; }
+.creation-dialog :is(button,select,input:not([type=checkbox])) { min-height:44px; }
+.creation-dialog .material-tools { align-items:center; }
+.creation-dialog :is(.material-tools,.inline-actions) { flex-wrap:wrap; gap:6px; }
+.creation-dialog small { display:block; color:var(--muted); }
+.creation-dialog textarea { width:100%; }
+.creation-row { display:flex; align-items:start; gap:10px; padding:12px 0; border-bottom:1px solid var(--line); }
+.creation-row > div { flex:1; min-width:0; overflow-wrap:anywhere; }
+.creation-row > input[type=checkbox] { flex:0 0 22px; width:22px; height:22px; min-width:22px; min-height:22px; padding:0; margin:2px 4px; }
+.creation-row > span { min-width:0; overflow-wrap:anywhere; }
+.creation-row .inline-actions { margin-top:6px; }
+.creation-row > img { width:56px; height:64px; object-fit:cover; }
+.creation-quick { min-height:44px; max-width:85%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin:3px 0 8px; }
+.creation-launch { display:flex; gap:6px; flex-wrap:wrap; margin:8px 0; }
+.creation-launch.hidden { display:none; }
+.creation-launch button { min-height:44px; max-width:100%; overflow:hidden; text-overflow:ellipsis; }

@@ -170,7 +170,7 @@ export async function runExperienceChecks({page,db,dataRoot,png,downloadEvents,m
     });
   }
   await page.reload();
-  await page.waitForFunction(()=>!document.body.classList.contains('native-booting'));
+  await page.waitForFunction(()=>!document.body.classList.contains('native-booting')&&document.querySelector('#appView')?.getAttribute('aria-busy')==='false');
   for(const id of optionIds)assert.equal(await page.locator(`#${id}`).isChecked(),true,`${id} survives reopening`);
   await page.locator('#model').selectOption('nai-diffusion-4-5-full');
   assert.equal(await page.locator('#nativeAlpha').isDisabled(),true,'V4 transparency remains unavailable');

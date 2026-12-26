@@ -1,5 +1,5 @@
 import { Buffer } from 'buffer';
-import { BOORU_CATEGORIES, BOORU_DEFAULTS, booruRules, matchesBooruRule } from '../../public/booru-core.js';
+import { BOORU_CATEGORIES, BOORU_DEFAULTS, BOORU_MAX_PAGE, booruRules, matchesBooruRule } from '../../public/booru-core.js';
 
 const ORIGIN = 'https://danbooru.donmai.us';
 const MEDIA_HOSTS = new Set(['cdn.donmai.us', 'danbooru.donmai.us']);
@@ -149,7 +149,7 @@ export function createBooruService({ http, vault, now = () => new Date() }) {
     },
     async list(input = {}, { signal } = {}) {
       await ready();
-      const page = integer(input.page, 1, 1, 1000), sort = ['latest', 'score', 'favcount'].includes(input.sort) ? input.sort : 'latest';
+      const page = integer(input.page, 1, 1, BOORU_MAX_PAGE), sort = ['latest', 'score', 'favcount'].includes(input.sort) ? input.sort : 'latest';
       const ratings = String(input.ratings || 'g').split(',').filter(x => RATINGS.includes(x));
       if (!ratings.length) throw fail(400, '至少选择一个内容分级。');
       const period = ['day', 'week', 'month'].includes(input.period) ? input.period : '';
@@ -182,7 +182,7 @@ export function createBooruService({ http, vault, now = () => new Date() }) {
         if (!post.media.preview) { unavailable++; continue; }
         result.push(visiblePost(remember(post)));
       }
-      return { posts: result, page, hasMore: raw.length >= PAGE_SIZE, filtered, unavailable,
+      return { posts: result, page, emptyPage:raw.length===0, hasMore: page < BOORU_MAX_PAGE && raw.length >= PAGE_SIZE, filtered, unavailable,
         period, date: url.searchParams.get('date') || '' };
     },
     async detail(id, { signal } = {}) { await ready(); return visiblePost(await getPost(id, signal), true); },
@@ -206,6 +206,7 @@ export function createBooruService({ http, vault, now = () => new Date() }) {
       }
       return { ...value, name: `danbooru-${post.id}.${post.extension}` };
     },
+    cacheUsage: () => cacheBytes,
     async clearCache() { await ready(); const freedBytes = cacheBytes; clearCache(); return { freedBytes, ...status() }; }
   };
 }

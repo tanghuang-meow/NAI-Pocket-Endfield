@@ -1,5 +1,6 @@
 apply plugin: 'com.android.application'
-def pocketVersion = new groovy.json.JsonSlurper().parse(file('../../package.json')).version
+def pocketPackage = new groovy.json.JsonSlurper().parse(file('../../package.json'))
+def pocketVersion = pocketPackage.version
 def pocketExperience = project.hasProperty('pocketExperience')
 def signingNames = ['NAI_ANDROID_KEYSTORE_PATH', 'NAI_ANDROID_KEYSTORE_PASSWORD', 'NAI_ANDROID_KEY_ALIAS', 'NAI_ANDROID_KEY_PASSWORD']
 def hasReleaseSigning = signingNames.every { System.getenv(it) }
@@ -14,8 +15,8 @@ android {
                                 pocketAppIcon: pocketExperience ? '@drawable/pocket_icon_experience' : '@drawable/pocket_icon']
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode pocketExperience ? 38 : 33
-        versionName pocketExperience ? "${pocketVersion}-endfield.6" : pocketVersion
+        versionCode pocketExperience ? pocketPackage.endfieldBuild.versionCode : 33
+        versionName pocketExperience ? "${pocketVersion}-endfield.${pocketPackage.endfieldBuild.revision}" : pocketVersion
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         // ONNX Runtime ships native code per ABI; phones only (emulators are not a target).
         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }

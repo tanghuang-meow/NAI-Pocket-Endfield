@@ -100,7 +100,7 @@ export const PARAMETER_HELP = Object.freeze({
   mask: { title: '绘制 Mask', text: '白色区域会被重绘。单指或鼠标拖动画笔，橡皮可擦除；撤销、重做和反选可调整范围。提交生成时会自动保存当前 Mask。' },
   advancedOverrides: { title: '高级参数覆盖 JSON', text: '这里接受额外生成参数：controlnet_condition、controlnet_model、controlnet_strength、dynamic_thresholding。Prompt、尺寸、Steps、Seed、Sampler、UC 和图片工作流使用各自控件；skip_cfg_above_sigma 对应 Variety+。模型哈希、签名、调试字段和未知导入项只作记录，不会自动发送。' },
   characterPosition: { title: '角色位置', text: 'V5 可点击或拖动位置标记，坐标保留两位小数。V4 / V4.5 提供 5×5 位置快选，也可编辑 X / Y。修改位置会开启位置引导；导入的额外坐标仍会保留。位置是构图提示，不保证严格布局。' },
-  naiImport: { title: '导入方式', text: '“解析到 Tag 编辑器”恢复可编辑的标签、参数和角色位置。“原样复现并抽一发”保留原 Prompt 文字并立即提交一张生成任务。缺少原图或 Mask 时需先补充；部分放大后的 PNG 会保留旧参数，显示“待确认”时请选择实际工作流。' },
+  naiImport: { title: '导入方式', text: '“解析到 Tag 编辑器”恢复可编辑的标签、参数和角色位置。“原样复现并抽1张”保留原 Prompt 文字并立即提交一张生成任务。缺少原图或 Mask 时需先补充；部分放大后的 PNG 会保留旧参数，显示“待确认”时请选择实际工作流。' },
   qualityToggle: { title: '自动 Quality', text: '让模型使用质量标签。它可能改变画风，也会占用提示词容量；对比画师时请让各张图保持同一设置。', url: 'https://docs.novelai.net/en/image/qualitytags/' },
   preferBrownian: { title: 'Brownian Noise', text: '控制支持该选项的采样器如何组织随机噪声。它不是画质增强开关；影响取决于采样器。比较效果时固定 Seed，只切换这一项。', url: 'https://docs.novelai.net/en/image/sampling/' },
   varietyBoost: { title: 'Variety Boost', text: '调整采样过程中的提示词引导，让结果更有变化。不是每个模型都使用相同的参数；开启后的实际请求可以在参数预览中查看。', url: 'https://docs.novelai.net/en/image/stepsguidance/' },

@@ -41,7 +41,7 @@ export function createJobsStore(db) {
 
     completedImagesAfter: flow(function* (cursor, limit) {
       return (yield db.prepare(`
-        SELECT j.id AS completion_job_id,j.finished_at AS completion_finished_at,${QUALIFIED_SUMMARY_COLUMNS}
+        SELECT j.id AS completion_job_id,j.finished_at AS completion_finished_at,${QUALIFIED_SUMMARY_COLUMNS},i.kind,(SELECT json_group_array(folder_id) FROM gallery_folder_members WHERE image_id=i.id) AS folder_ids_json
         FROM jobs j
         INNER JOIN images i ON i.id=j.image_id
         WHERE j.status='completed' AND j.finished_at IS NOT NULL

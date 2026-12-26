@@ -7,6 +7,7 @@ import os from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
+import { executeAndroidSql } from './android-sqlite-statements.mjs';
 import { build } from 'esbuild';
 import { makePngFixture } from '../../tests/png-metadata-fixtures.mjs';
 import { APP_SCHEMA } from '../../service/storage/schema.js';
@@ -20,6 +21,17 @@ import { booruFixturePost } from './booru-ui.test.mjs';
 
 const preview = process.argv.includes('--preview');
 const experience = process.argv.includes('--experience');
+const startupRecovery = process.argv.includes('--startup-recovery-checks');
+const startupDiagnostics = process.argv.includes('--startup-diagnostics-checks');
+const referenceNavigation = process.argv.includes('--reference-navigation-checks');
+const booruLibraryChecks = process.argv.includes('--booru-library-checks');
+const referenceEntries = referenceNavigation ? [
+  ...Array.from({ length: 80 }, (_, i) => ({
+    id: 'landscape-' + (i + 1), title: 'Landscape entry ' + (i + 1), path: ['风景'], tags: 'rain, landmark_' + (i + 1)
+  })),
+  { id: 'landscape-sunny', title: 'Sunny landscape', path: ['风景'], tags: 'sun' },
+  { id: 'portrait-rain', title: 'Rainy portrait', path: ['人像'], tags: 'rain' }
+] : [];
 function option(name) {const index=process.argv.indexOf(name);if(index<0)return null;const value=process.argv[index+1];if(!value||value.startsWith('--')||process.argv.lastIndexOf(name)!==index)throw new Error(`Invalid ${name}`);return value;}
 const artistSource=option('--artist-source'),artistImages=option('--artist-images');
 if(Boolean(artistSource)!==Boolean(artistImages)||(artistSource&&!preview))throw new Error('Prepared artists require --preview --artist-source <json> --artist-images <directory>');
@@ -35,16 +47,25 @@ const out = path.join(temporary, 'www'), dataRoot = path.join(temporary, 'data')
 await fs.mkdir(dataRoot); await fs.mkdir(out);
 const db = new DatabaseSync(path.join(dataRoot,'app.db'));
 const media = new Map(); let vault = '{}', booruVault = '{}', failedVault = false;
-const booruCalls = [];
+const booruCalls = [], balanceCalls = [];
+let booruOffline = false;
 const albumCopies = []; let albumFailure = false;
 const downloadEvents = []; let exportFolder = { configured:false, name:'' }, folderPickerCount = 0;
 const generationCalls = [], encodingCalls = [], naxCalls = [], danbooruCalls = [];
 let exampleCacheBytes = 40*1024**2, slowVaultMs = 0;
-let bootRecord=null,bootCrash=null;const bootSteps=[];
+const cacheCleanup = process.argv.includes('--cache-cleanup-checks');
+let bootRecord=null,bootCrash=null,bootLastFailure=null;const bootSteps=[];
+let failStartupSchema=startupDiagnostics;
+let backupFixture=null;
+function fixtureBootFailure(type,at=0){
+  const record=bootRecord||{},result={type,version:record.version||'',step:record.done?'应用运行中':record.step||'启动',operation:record.done?'':record.operation||'',startedAt:record.startedAt||0};
+  if(at>0){result.at=at;if(!record.done&&record.startedAt)result.durationMs=Math.max(0,at-record.startedAt);if(!record.done&&record.stepAt)result.operationDurationMs=Math.max(0,at-record.stepAt);}
+  else result.detectedAt=Date.now();return result;
+}
 let packMode='valid',packSequence=0;const packStages=new Set(),discardedPacks=[];
 const recoveryCalls=[];
 // App update: GitHub Releases API through the fixture HTTP port, native download/install stubs.
-const appVersion=JSON.parse(await fs.readFile(path.join(import.meta.dirname,'../package.json'),'utf8')).version;
+const {version:appVersion,endfieldBuild}=JSON.parse(await fs.readFile(path.join(import.meta.dirname,'../package.json'),'utf8'));
 const newerVersion=appVersion.replace(/\d+$/,patch=>String(Number(patch)+1));
 const releaseAssetBase='https://github.com/MayRain-Meow/NAI-Pocket/releases/download/';
 const releaseFixture=version=>({tag_name:`v${version}-preview`,name:`NAI Pocket ${version} preview`,draft:false,prerelease:true,body:'## 本版\n- **新增** 应用内更新\n- 修复若干问题\n- 第四行不显示',
@@ -65,7 +86,18 @@ let modelPresent=false;const modelDownloads=[],embedCalls=[];
 const token = 'pst-'+ 'fixture'.repeat(10), secondToken = 'pst-'+ 'second'.repeat(10), rbqToken = 'rbq-'+'fixture'.repeat(6);
 const demoTokens = { token, secondToken, rbqToken }; let previewSeeded = false;
 const png = makePngFixture({ width: 64, height: 64, rgba: Buffer.alloc(64 * 64 * 4, 255), entries: [{ type: 'tEXt', key: 'Software', value: 'NovelAI' }, { type: 'tEXt', key: 'Comment', value: JSON.stringify({ prompt: 'synthetic fixture', seed: 42, steps: 1 }) }] });
-db.exec(APP_SCHEMA);
+if (startupRecovery) {
+  const legacy = APP_SCHEMA.replace(/-- Local gallery folders:[\s\S]*?(?=CREATE TABLE IF NOT EXISTS artist_preferences)/, '');
+  assert.notEqual(legacy, APP_SCHEMA);
+  executeAndroidSql(db, legacy);
+  db.prepare("INSERT INTO jobs(id,batch_id,position,status,request_json,seed,initiated_at,created_at) VALUES ('startup-job','startup-fixture',1,'completed','{}',42,1,1)").run();
+  db.prepare("INSERT INTO images(id,job_id,batch_id,original_name,thumb_name,mime,width,height,bytes,thumb_bytes,prompt,negative_prompt,params_json,seed,created_at) VALUES ('startup-image','startup-job','startup-fixture','startup.png','startup.webp','image/png',64,64,?,?,'synthetic fixture','','{}',42,1)").run(png.length,png.length);
+  for (const [folder, name] of [['originals','startup.png'],['thumbnails','startup.webp']]) {
+    await fs.mkdir(path.join(dataRoot,folder),{recursive:true});await fs.writeFile(path.join(dataRoot,folder,name),png);
+  }
+  // A prior failure and retry left this record, as on the reported device.
+  bootRecord={step:'打开本机数据库',startedAt:Date.now()-60000,version:'0.7.10',done:false,failures:1};
+} else db.exec(APP_SCHEMA);
 const resourceReview=artistSource?await seedPreparedArtists({db,dataRoot,sourceFile:artistSource,imageDirectory:artistImages}):null;
 for(const item of resourceReview?[]:seedArtistResources(db)) {
   const file=path.join(dataRoot,item.path);await fs.mkdir(path.dirname(file),{recursive:true});
@@ -89,13 +121,27 @@ if (preview) {
   const html = await fs.readFile(path.join(out,'index.html'),'utf8');
   await fs.writeFile(path.join(out,'index.html'),html.replace('</body>','<script type="module" src="/fixture/seed.js"></script></body>'));
 }
-for(const name of ['styles.css','workspace.css','tag-chips.css','artist-browser.css','artist-library.css','gallery-enhancements.css','booru.css','native.css','licenses.txt'])await fs.copyFile(path.join(appRoot,'www',name),path.join(out,name));
+for(const name of ['styles.css','workspace.css','tag-chips.css','artist-browser.css','artist-library.css','gallery-enhancements.css','booru.css','material-library.css','image-compare.css','native.css','licenses.txt'])await fs.copyFile(path.join(appRoot,'www',name),path.join(out,name));
 await fs.cp(path.join(appRoot,'www/icons'),path.join(out,'icons'),{recursive:true});
 if (experience) await fs.cp(path.join(appRoot,'www/endfield'),path.join(out,'endfield'),{recursive:true});
 function local(name) { const file=path.resolve(dataRoot,String(name));if(!file.startsWith(dataRoot+path.sep))throw new Error('Fixture path escaped');return file; }
 async function rpc(name,args) {
   if(name==='SystemBars.setStyle')return {};
   if(name==='PocketNative.setAppearance')return {};
+  if(name==='PocketNative.backupBuild'){
+    assert.equal(args.entries.length,0,'UI fixture exports text-only projects');
+    backupFixture=args.manifest;
+    const target=local(`backup-exchange/${args.id}/backup.zip`);
+    await fs.mkdir(path.dirname(target),{recursive:true});await fs.writeFile(target,args.manifest);
+    return {path:`backup-exchange/${args.id}/backup.zip`,bytes:Buffer.byteLength(args.manifest)};
+  }
+  if(name==='PocketNative.backupPick'){
+    const id='deadbeef-0000-0000-0000-000000000001',dir=local(`backup-exchange/${id}`);
+    await fs.mkdir(dir,{recursive:true});await fs.writeFile(path.join(dir,'manifest.json'),backupFixture);
+    await fs.writeFile(path.join(dir,'checksums.txt'),`${'a'.repeat(64)} ${Buffer.byteLength(backupFixture)} manifest.json\n`);
+    return {id,bytes:Buffer.byteLength(backupFixture)};
+  }
+  if(name==='PocketNative.backupClear')return {};
   if(name==='PocketNative.getExportFolder')return exportFolder;
   if(name==='PocketNative.chooseExportFolder'){
     if(preview)throw new Error('文件夹授权需在安卓手机上验证。');
@@ -189,7 +235,12 @@ async function rpc(name,args) {
     if(name==='AppUpdate.installUpdate'){updateInstalls.push(args);return updateInstalls.length===1?{needsPermission:true}:{started:true};}
   }
   if (preview && name === 'Fixture.claimSeed') { const seed = !previewSeeded; previewSeeded = true; return { seed, ...demoTokens }; }
-  if(name==='db.execute'){db.exec(args.sql);return {};}
+  if(name==='db.execute'){
+    if(failStartupSchema&&args.sql.includes('CREATE TABLE IF NOT EXISTS gallery_folders')){
+      failStartupSchema=false;throw new Error('Execute: incomplete input (code 1 SQLITE_ERROR), synthetic-private-prompt, Bearer synthetic-private-key');
+    }
+    executeAndroidSql(db,args.sql);return {};
+  }
   if(name==='db.query')return {values:db.prepare(args.sql).all(...args.values)};
   if(name==='db.run'){
     if(installBarrier&&args.sql.includes('INSERT INTO artist_resource_observations'))await installBarrier;
@@ -204,19 +255,45 @@ async function rpc(name,args) {
   // Start-up record (0.7.7): the same rules as BootRecord.java, kept in memory.
   if(name==='PocketNative.bootBegin'){
     const known=Boolean(bootRecord),done=bootRecord?.done??true,failures=known&&!done?bootRecord.failures+1:0;
-    const result={failures,device:{manufacturer:'Fixture',model:'Phone',android:'14',sdk:34,totalMemory:8*1024**3,availableMemory:2*1024**3,lowMemory:false,memoryClass:256,largeMemoryClass:512,webView:'com.google.android.webview 130.0'}};
-    if(known)result.previous={step:bootRecord.step,startedAt:bootRecord.startedAt,version:bootRecord.version,done};
-    if(bootCrash)result.crash=bootCrash;
-    bootRecord={step:'启动',startedAt:Date.now(),version:args.version,done:false,failures};return result;
+    const result={failures,device:{manufacturer:'Fixture',model:'Phone',android:'14',sdk:34,totalMemory:8*1024**3,availableMemory:2*1024**3,freeBytes:1*1024**3,lowMemory:false,memoryClass:256,largeMemoryClass:512,webView:'com.google.android.webview 130.0'}};
+    if(known)result.previous={step:bootRecord.step,operation:bootRecord.operation||'',startedAt:bootRecord.startedAt,version:bootRecord.version,done};
+    if(bootCrash){result.crash=bootCrash;bootLastFailure={...fixtureBootFailure(bootCrash.type,bootCrash.at),detail:bootCrash.detail};}
+    else if(known&&!done&&bootLastFailure?.startedAt!==bootRecord.startedAt&&(!bootLastFailure||bootRecord.step!=='启动'))bootLastFailure=fixtureBootFailure('interrupted');
+    if(bootLastFailure)result.lastFailure=bootLastFailure;
+    bootRecord={step:'启动',operation:'',startedAt:Date.now(),stepAt:Date.now(),version:args.version,done:false,failures};bootCrash=null;return result;
   }
-  if(name==='PocketNative.bootMark'){bootRecord.step=args.step;bootSteps.push(args.step);return {};}
+  if(name==='PocketNative.bootMark'){bootRecord.step=args.step;bootRecord.operation=args.operation||'';bootRecord.stepAt=Date.now();bootSteps.push(args.step);return {};}
+  if(name==='PocketNative.bootFail'){bootLastFailure={...fixtureBootFailure('error',Date.now()),...args.failure};return {};}
   if(name==='PocketNative.bootDone'){bootRecord.done=true;bootRecord.failures=0;bootCrash=null;return {};}
   if(name==='PocketNative.diskStatus')return {freeBytes:1024**3,totalBytes:8*1024**3};
   // 本机存储 (0.7.5): synthetic folder sizes; clearing empties the example-image cache.
-  if(name==='PocketNative.storageUsage')return {folders:{originals:5*1024**2,thumbnails:1024**2,'artist-cache':exampleCacheBytes,'style-index':3*1024**2,'artist-resources':2*1024**2},databaseBytes:2*1024**2,cacheBytes:0,freeBytes:1024**3,totalBytes:8*1024**3};
+  if(name==='PocketNative.storageUsage'){
+    const folders={originals:5*1024**2,thumbnails:1024**2,'artist-cache':exampleCacheBytes,'style-index':3*1024**2,'artist-resources':2*1024**2};
+    if(cacheCleanup)for(const folder of ['input-thumbnails','previews','codex-cache','input-assets','vibe-cache']){
+      folders[folder]=0;
+      for(const child of await fs.readdir(local(folder)).catch(()=>[])){
+        const stat=await fs.stat(local(`${folder}/${child}`));if(stat.isFile())folders[folder]+=stat.size;
+      }
+    }
+    return {folders,databaseBytes:2*1024**2,cacheBytes:0,freeBytes:1024**3,totalBytes:8*1024**3,processPssBytes:8*1024**2};
+  }
   if(name==='PocketNative.clearExampleCache'){const freedBytes=exampleCacheBytes;exampleCacheBytes=0;return {freedBytes};}
+  if(name==='PocketNative.clearLocalCaches'){
+    const freed={};
+    for(const folder of args.folders){
+      assert.ok(['artist-cache','previews','input-thumbnails','codex-cache'].includes(folder),'the bridge takes only cache folders');
+      if(folder==='artist-cache'){freed[folder]=exampleCacheBytes;exampleCacheBytes=0;continue;}
+      freed[folder]=0;
+      for(const name of await fs.readdir(local(folder)).catch(()=>[])){
+        const file=local(`${folder}/${name}`),stat=await fs.stat(file);
+        if(stat.isFile()){await fs.unlink(file);freed[folder]+=stat.size;}
+      }
+    }
+    return freed;
+  }
   if(name==='PocketNative.queueActive'||name==='PocketNative.cancelRequest')return {};
-  if(name==='PocketNative.registerMedia'){for(const item of args.entries){if(!nativeMediaRoute.test(item.route)||/[\r\n]/.test(item.route))throw new Error('本机图片路由无效。');if(item.remove)media.delete(item.route);else media.set(item.route,item);}return {};}
+  if(name==='PocketNative.registerMedia'){if(args.clearGallery)for(const route of media.keys())if(route.startsWith('/api/images/'))media.delete(route);
+    for(const item of args.entries){if(!nativeMediaRoute.test(item.route)||/[\r\n]/.test(item.route))throw new Error('本机图片路由无效。');if(item.remove)media.delete(item.route);else media.set(item.route,item);}return {};}
   if(name==='PocketNative.requestGalleryAccess')return {granted:true};
   if(name==='PocketNative.saveToGallery'){
     if (preview) throw new Error('手机相册复制需在安卓手机上验证；此预览没有写入相册。');
@@ -232,16 +309,46 @@ async function rpc(name,args) {
   }
   if(name==='PocketNative.request'){
     const url=new URL(args.url);
+    if(url.hostname==='love.auroralove.cc' && url.pathname==='/api/points'){
+      balanceCalls.push(url.pathname);
+      assert.equal(args.method,'GET'); assert.equal(args.headers.authorization,'Bearer synthetic-aurora-key');
+      return {status:200,headers:{'content-type':'application/json'},body:Buffer.from(JSON.stringify({points:4})).toString('base64')};
+    }
+    if(url.hostname==='novelai.quicktagcloud.com'){
+      const syncBook={id:'sync-fixture',title:'Synthetic codex',version:'1',entryCount:referenceNavigation?referenceEntries.length:1};
+      const data={
+        '/data/codexes.json':referenceNavigation?[syncBook,{id:'other-fixture',title:'Other codex',version:'1',entryCount:1}]:[syncBook],
+        '/data/media.json':{},
+        '/data/sync-fixture.json':referenceNavigation?
+          {entries:referenceEntries,tree:[{name:'风景',count:81},{name:'人像',count:1}]}:
+          {entries:[{id:'sync-entry',title:'Synthetic entry',tags:'synthetic codex tag, rain'}]},
+        ...(referenceNavigation?{'/data/other-fixture.json':{entries:[{id:'other-entry',title:'Other book entry',tags:'portrait'}]}}:{})
+      }[url.pathname];
+      if(data) return {status:200,headers:{'content-type':'application/json'},body:Buffer.from(JSON.stringify(data)).toString('base64')};
+    }
+    if(booruLibraryChecks && url.hostname==='api.mymemory.translated.net'){
+      assert.equal(url.searchParams.get('q'),'rare fixture tag');
+      return {status:200,headers:{'content-type':'application/json'},body:Buffer.from(JSON.stringify({
+        responseStatus:200,responseData:{translatedText:'模拟远程译文'}
+      })).toString('base64')};
+    }
     if(url.hostname==='danbooru.donmai.us' && (url.pathname==='/posts.json'||url.pathname==='/explore/posts/popular.json'||/^\/posts\/\d+\.json$/.test(url.pathname))){
       booruCalls.push({path:url.pathname,tags:url.searchParams.get('tags'),page:url.searchParams.get('page'),headers:args.headers});
       const tags=url.searchParams.get('tags')||'';
+      if(booruOffline)throw new Error('Synthetic offline mode');
       if(tags.includes('fixture_slow'))await new Promise(resolve=>setTimeout(resolve,800));
       if(tags.includes('fixture_error'))return {status:429,headers:{'content-type':'application/json'},body:Buffer.from('{"error":"fixture upstream failure"}').toString('base64')};
       const page=Number(url.searchParams.get('page')||1),count=Number(url.searchParams.get('limit')||40);
-      const data=/\/\d+\.json$/.test(url.pathname)?booruFixturePost(Number(url.pathname.match(/\d+/)[0])):Array.from({length:count},(_,i)=>booruFixturePost((tags.includes('fixture_fast')?9000:page*100)+i));
+      const makePost = id => booruFixturePost(id, booruLibraryChecks ? {
+        tag_string_artist: 'fixture_artist second_fixture_artist',
+        tag_string_meta: ['highres', ...Array.from({length:102}, (_, i) => `fixture_${i}`), 'rare_fixture_tag', 'last_fixture_tag'].join(' ')
+      } : {});
+      const data=/\/\d+\.json$/.test(url.pathname)?makePost(Number(url.pathname.match(/\d+/)[0])):
+        referenceNavigation&&page===99?[]:Array.from({length:count},(_,i)=>makePost((tags.includes('fixture_fast')?9000:page*100)+i));
       return {status:200,headers:{'content-type':'application/json'},body:Buffer.from(JSON.stringify(data)).toString('base64')};
     }
     if(url.hostname==='cdn.donmai.us' && url.pathname.startsWith('/booru-fixture/')){
+      if(booruOffline)throw new Error('Synthetic offline mode');
       assert.equal(args.headers.authorization,undefined,'Danbooru media never receives credentials');
       return {status:200,headers:{'content-type':'image/png'},body:previewImage({input:'synthetic gallery fixture',parameters:{width:512,height:768,seed:42}},Number(url.pathname.match(/(\d+)\.png$/)[1])).toString('base64')};
     }
@@ -265,7 +372,7 @@ async function rpc(name,args) {
       const payload=JSON.parse(Buffer.from(args.body,'base64'));
       generationCalls.push({host:url.hostname,authorization:args.headers.authorization,payload});
       // OpenAI-shaped JSON under a generic content-type: recognised by its content.
-      return {status:200,headers:{'content-type':'text/plain'},body:Buffer.from(JSON.stringify({created:1,data:[{b64_json:png.toString('base64')}]})).toString('base64')};
+      return {status:200,headers:{'content-type':'text/plain'},body:Buffer.from(JSON.stringify({created:1,data:[{b64_json:(process.argv.includes('--comparison-checks')?previewImage({...payload,parameters:{...payload.parameters,width:256,height:256}},generationCalls.length):png).toString('base64')}]})).toString('base64')};
     }
     if(url.hostname==='image.novelai.net'&&url.pathname==='/ai/encode-vibe'){
       encodingCalls.push({authorization:args.headers.authorization,payload:JSON.parse(Buffer.from(args.body,'base64'))});
@@ -335,11 +442,101 @@ try {
   page.on('pageerror',error=>errors.push(error.message));
   await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1'?route.continue():route.abort());
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  if(startupDiagnostics){
+    const error=page.locator('.native-startup-error:not(.native-startup-slow)');await error.waitFor();
+    assert.match(await error.textContent(),/初始化与升级数据库结构.*数据库语句不完整/);
+    assert.equal(bootLastFailure.code,'SQL_INCOMPLETE');assert.equal(bootLastFailure.operation,'初始化与升级数据库结构');
+    assert.doesNotMatch(JSON.stringify(bootLastFailure),/synthetic-private/);
+    const copied=()=>page.evaluate(()=>new Promise(resolve=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{resolve(text);}}});document.querySelector('.native-startup-error button:last-of-type').click();}));
+    const report=await copied();assert.match(report,/incomplete input.*SQLITE_ERROR/);assert.match(report,/code 1/);assert.match(report,/当前操作/);assert.doesNotMatch(report,/synthetic-private|Bearer/);
+    await error.getByRole('button',{name:'重新打开',exact:true}).click();
+    await page.locator('.native-start-recovered').waitFor();
+  }
+  if (startupRecovery) {
+    const recovered=page.locator('.native-start-recovered');await recovered.waitFor();
+    assert.match(await recovered.textContent(),/打开本机数据库.*连续 2 次/);
+    assert.equal(bootSteps.length,0,'recovery waits until the person continues');
+    await recovered.getByRole('button',{name:'继续启动',exact:true}).click();
+  }
   await page.waitForFunction(()=>globalThis.NAI_RUNTIME&& !document.querySelector('#appView').classList.contains('hidden'),{},{timeout:15000});
   assert.deepEqual(errors,[],'native app boots the real UI without missing imports/ports');
-  if (process.argv.includes('--booru-checks')) {
+  if (startupDiagnostics) {
+    await page.waitForFunction(()=>!document.body.classList.contains('native-booting')&&document.querySelector('#appView')?.getAttribute('aria-busy')==='false');
+    const recoveryReport=await page.evaluate(()=>new Promise(resolve=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{resolve(text);}}});document.querySelector('.native-start-recovered button').click();}));
+    assert.match(recoveryReport,/初始化与升级数据库结构/);assert.match(recoveryReport,/incomplete input.*SQLITE_ERROR/);assert.doesNotMatch(recoveryReport,/synthetic-private|Bearer/);
+    await page.locator('.native-start-recovered').getByRole('button',{name:'知道了',exact:true}).click();
+    const persisted=structuredClone(bootLastFailure);
+    await page.reload();await page.waitForFunction(()=>!document.body.classList.contains('native-booting')&&document.querySelector('#appView')?.getAttribute('aria-busy')==='false');
+    assert.equal(await page.locator('.native-start-recovered').count(),0);
+    assert.deepEqual(bootLastFailure,persisted,'a successful startup does not erase the last failure');
+    await page.locator('#openSettingsButton').click();await page.locator('.native-diagnostics-section').getByRole('button',{name:'查看诊断'}).click();
+    const diag=page.locator('.native-diagnostics-report');await diag.waitFor();const report=await diag.textContent();
+    assert.match(report,/最近一次故障/);assert.match(report,/初始化与升级数据库结构/);assert.match(report,/incomplete input.*SQLITE_ERROR/);assert.doesNotMatch(report,/synthetic-private|Bearer/);
+    assert.match(report,/本机可用空间：1.0 GB/);
+    await page.locator('.native-diagnostics-dialog').getByRole('button',{name:'关闭',exact:true}).click();
+    await page.locator('#closeSettingsButton').click();
+    assert.deepEqual(errors,[]);console.log('PASS startup error popup copy, classified failure without sensitive raw data, successful recovery and persistent Settings diagnostics.');
+  } else if (startupRecovery) {
+    const end=Date.now()+10000;while(!bootRecord.done&&Date.now()<end)await new Promise(resolve=>setTimeout(resolve,50));
+    assert.equal(bootRecord.done,true);assert.equal(bootRecord.version,`${appVersion}-endfield.${endfieldBuild.revision}`);
+    await page.locator('.native-start-recovered').getByRole('button',{name:'知道了',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('#appView')?.getAttribute('aria-busy')==='false');
+    await page.locator('[data-tab="gallery"]').click();await page.locator('[data-gallery-id="startup-image"]').waitFor();
+    assert.equal(db.prepare("SELECT prompt FROM images WHERE id='startup-image'").get().prompt,'synthetic fixture');
+    assert.deepEqual(await page.locator('#galleryFolderSelect option').allTextContents(),['全部','唯美','涩涩','未分类']);
+    await page.reload();await page.waitForFunction(()=>document.querySelector('#appView')?.getAttribute('aria-busy')==='false'&&!document.body.classList.contains('native-booting'));
+    assert.equal(await page.locator('.native-start-recovered').count(),0,'successful boot clears recovery state');
+    assert.deepEqual(errors,[]);console.log('PASS actual UI recovery after two failed database starts, old gallery data, default folders and normal next startup.');
+  } else if (process.argv.includes('--comparison-checks')) {
+    const {runComparisonChecks}=await import('./image-compare-ui.test.mjs');
+    await runComparisonChecks({page,db,generationCalls,temporary}).catch(async error=>{
+      await page.screenshot({path:path.join(temporary,'compare-failure.png')});console.log(`Comparison failure screenshot: ${temporary}`);throw error;
+    });
+    assert.deepEqual(errors,[], 'image compare has no uncaught browser errors');
+  } else if (process.argv.includes('--creation-stage2-checks')) {
+    const {runCreationStage2Checks}=await import('./creation-stage2-ui.test.mjs');
+    await runCreationStage2Checks({page,db,temporary,downloadEvents,generationCalls}).catch(async error=>{
+      await page.screenshot({path:path.join(temporary,'creation-stage2-failure.png')});
+      console.log(`Stage 2 failure screenshot: ${temporary}`);throw error;
+    });
+    assert.deepEqual(errors,[],'stage 2 UI has no uncaught browser errors');
+  } else if (process.argv.includes('--material-checks')) {
+    const {runMaterialChecks}=await import('./materials-ui.test.mjs');
+    await runMaterialChecks({page,db,generationCalls,encodingCalls,downloadEvents,temporary}).catch(async error=>{
+      await page.screenshot({path:path.join(temporary,'materials-failure.png')});console.log(`Material failure screenshot: ${temporary}`);throw error;
+    });
+    assert.deepEqual(errors,[], 'material library has no uncaught browser errors');
+  } else if (process.argv.includes('--folder-checks')) {
+    const {runFolderChecks}=await import('./gallery-folders-ui.test.mjs');
+    await runFolderChecks({page,db,generationCalls,temporary});
+    assert.deepEqual(errors, [], 'gallery folders have no uncaught browser errors');
+  } else if (process.argv.includes('--prompt-sync-checks')) {
+    const {runPromptSyncChecks}=await import('./prompt-sync-ui.test.mjs');
+    await runPromptSyncChecks({page,generationCalls,temporary});
+    assert.deepEqual(errors, [], 'prompt sync has no uncaught browser errors');
+  } else if (referenceNavigation) {
+    const {runReferenceNavigationChecks}=await import('./reference-navigation-ui.test.mjs');
+    await runReferenceNavigationChecks({page,calls:booruCalls}).catch(async error=>{
+      await page.screenshot({path:path.join(temporary,'reference-navigation-failure.png')});
+      console.log(`Reference navigation failure screenshot: ${temporary}`);throw error;
+    });
+    assert.deepEqual(errors,[],'reference navigation has no uncaught browser errors');
+  } else if (cacheCleanup) {
+    const { runCacheCleanupChecks } = await import('./cache-cleanup-ui.test.mjs');
+    await runCacheCleanupChecks({ page, db, dataRoot });
+    assert.deepEqual(errors, [], 'storage settings has no uncaught browser errors');
+  } else if (booruLibraryChecks) {
+    const { runBooruLibraryChecks } = await import('./booru-library-ui.test.mjs');
+    db.prepare("INSERT INTO tag_translations(source_text,source_lang,target_lang,translated_text,provider,is_manual,created_at,updated_at) VALUES ('last_fixture_tag','en','zh-CN','最后一个标签','manual',1,1,1)").run();
+    await runBooruLibraryChecks({ page, db, offline: value => { booruOffline = value; } }).catch(async error => {
+      await page.screenshot({ path: path.join(temporary, 'booru-library-failure.png') });
+      console.log(`Booru library failure screenshot: ${temporary}`); throw error;
+    });
+    assert.deepEqual(errors, [], 'Booru library has no uncaught browser errors');
+  } else if (process.argv.includes('--booru-checks')) {
     const { runBooruChecks } = await import('./booru-ui.test.mjs');
-    await runBooruChecks({ page, temporary, calls: booruCalls, downloadEvents, getBooruVault: () => JSON.parse(booruVault), getProviderVault: () => JSON.parse(vault) }).catch(async error => {
+    db.prepare("INSERT OR REPLACE INTO tag_translations(source_text,source_lang,target_lang,translated_text,provider,is_manual,created_at,updated_at) VALUES ('sky','en','zh-CN','天空','manual',1,?,?)").run(Date.now(),Date.now());
+    await runBooruChecks({ page, temporary, calls: booruCalls, balanceCalls, downloadEvents, getBooruVault: () => JSON.parse(booruVault), getProviderVault: () => JSON.parse(vault) }).catch(async error => {
       await page.screenshot({ path: path.join(temporary, 'booru-failure.png') }); console.log(`Booru failure screenshot: ${temporary}`); throw error;
     });
     assert.deepEqual(errors, [], 'Danbooru real UI has no uncaught browser errors');
@@ -355,6 +552,13 @@ try {
     const { runGalleryRegressionChecks } = await import('./gallery-regressions.test.mjs');
     await runGalleryRegressionChecks({ page, db, dataRoot, media, temporary });
     assert.deepEqual(errors, [], 'gallery ordering and native trash routes have no uncaught browser errors');
+  } else if (process.argv.includes('--gallery-enhancement-checks')) {
+    const {runGalleryEnhancementChecks}=await import('./gallery-enhancements-ui.test.mjs');
+    await runGalleryEnhancementChecks({page,db,dataRoot,media,temporary}).catch(async error=>{
+      await page.screenshot({path:path.join(temporary,'gallery-enhancement-failure.png')});
+      console.log(`Gallery enhancement failure screenshot: ${temporary}`);throw error;
+    });
+    assert.deepEqual(errors, [], 'gallery enhancements have no uncaught browser errors');
   } else if (process.argv.includes('--experience-checks')) {
     const { runExperienceChecks } = await import('./experience-ui.test.mjs');
     const experiencePng=previewImage({input:'synthetic fixture',parameters:{width:512,height:768,seed:42}},1);
@@ -550,12 +754,14 @@ try {
   // 本机存储 (0.7.5): sizes by kind when 设置 opens, 清理例图缓存, and the do-not-reinstall note.
   const storage=page.locator('.native-storage');
   await page.waitForFunction(()=>document.querySelector('.native-storage p[role="status"]')?.textContent.includes('本机共占用'));
-  assert.equal(await storage.locator('[data-storage-kind="例图缓存"] b').textContent(),'40.0 MB');
-  assert.equal(await storage.locator('[data-storage-kind="生成的图"] b').textContent(),'6.0 MB');
-  assert.match(await storage.locator('.native-storage-warning').textContent(),/不要卸载重装/);
+  assert.equal(await storage.locator('[data-storage-kind="画师例图缓存"] b').textContent(),'40.0 MB');
+  assert.equal(await storage.locator('[data-storage-kind="图库原图（含回收站）"] b').textContent(),'5.0 MB');
+  assert.equal(await storage.locator('[data-storage-kind="图库缩略图"] b').textContent(),'1.0 MB');
+  assert.match(await storage.locator('p[role="status"]').textContent(),/应用进程内存约 8.0 MB/);
+  assert.match(await storage.locator('.native-storage-warning').textContent(),/避免卸载重装/);
   await storage.locator('[data-storage-clear]').click();
-  await page.waitForFunction(()=>document.querySelector('.native-storage p[role="status"]')?.textContent.startsWith('已清理例图缓存 40.0 MB'));
-  assert.equal(await storage.locator('[data-storage-kind="例图缓存"] b').textContent(),'0.0 MB');
+  await page.waitForFunction(()=>document.querySelector('.native-storage p[role="status"]')?.textContent.startsWith('已释放 40.0 MB'));
+  assert.equal(await storage.locator('[data-storage-kind="画师例图缓存"] b').textContent(),'0.0 MB');
   assert.equal(await storage.locator('[data-storage-clear]').isDisabled(),true,'nothing left to clear');
   await storage.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(temporary,'native-storage.png'),fullPage:false});
   // Settings → 关于 carries the author and the repository, and opens the licence view.
@@ -570,7 +776,8 @@ try {
   await page.locator('.native-license-dialog button').click();
   await page.locator('#closeSettingsButton').click();
   // 0.7.0: 反推 has its own tab; without a server it is the WD Tagger only (no AI 草稿, no 设置).
-  await page.locator('[data-tab="reverse"]').click();
+  if(experience&&!await page.locator('[data-tab="reverse"]').isVisible()){await page.locator('#mobileMoreButton').click();await page.locator('#mobileMoreDialog').getByRole('button',{name:/REVERSE/}).click();}
+  else await page.locator('[data-tab="reverse"]').click();
   await page.waitForFunction(()=>document.querySelector('#reverseWorkspace .reverse-empty p')?.textContent.includes('从图里认出 Tag'),{},{timeout:10000});
   assert.equal(await page.locator('#reverseWorkspace .tagger-settings-button').count(),0);
   await page.screenshot({path:path.join(temporary,'native-reverse.png'),fullPage:false});
@@ -580,7 +787,8 @@ try {
   if (!await page.locator('#promptPreview').isVisible()) await page.locator('[data-edit-text]').click();
   await page.locator('#promptPreview').fill('artist:anmi');
   await page.locator('#importPromptButton').click();
-  await page.locator('[data-edit-text]').click();
+  if(await page.locator('.confirm-sheet[open]').isVisible())await page.locator('.confirm-sheet-accept').click();
+  if(await page.locator('#promptPreview').isVisible())await page.locator('[data-edit-text]').click();
   await page.locator('[data-artist-preview="artist:anmi"]:visible').first().click();
   await page.waitForFunction(()=>document.querySelector('#artistPreviewImage')?.naturalWidth>0&&!document.querySelector('#artistPreviewImage').classList.contains('hidden'));
   const previewUrl=await page.locator('#artistPreviewImage').getAttribute('src');
@@ -591,7 +799,8 @@ try {
   assert.equal(await page.evaluate(async url=>{try{await fetch(url);return false;}catch{return true;}},previewUrl),true,'closing releases the preview object URL');
   await page.screenshot({path:path.join(temporary,'native-editor.png'),fullPage:false});
   // The artist page is the shared artist-library UI without management (canManage false).
-  await page.locator('[data-tab="artists"]').click();
+  if(experience&&!await page.locator('[data-tab="artists"]').isVisible()){await page.locator('#mobileMoreButton').click();await page.locator('#mobileMoreDialog').getByRole('button',{name:/ARTISTS/}).click();}
+  else await page.locator('[data-tab="artists"]').click();
   const library=page.locator('#artistLibraryMount'),searchBox=library.locator('input[name="query"]');
   const libraryCard=name=>library.locator(`.artist-library-card[data-artist-card="${name}"]`);
   const cardNames=()=>library.locator('.artist-library-card').evaluateAll(nodes=>nodes.map(node=>node.dataset.artistCard));
@@ -681,7 +890,8 @@ try {
   await page.screenshot({path:path.join(temporary,'native-artists.png'),fullPage:false});
   await page.reload();
   await page.waitForFunction(()=>globalThis.NAI_RUNTIME&&!document.querySelector('#appView').classList.contains('hidden'));
-  await page.locator('[data-tab="artists"]').click();
+  if(experience&&!await page.locator('[data-tab="artists"]').isVisible()){await page.locator('#mobileMoreButton').click();await page.locator('#mobileMoreDialog').getByRole('button',{name:/ARTISTS/}).click();}
+  else await page.locator('[data-tab="artists"]').click();
   await library.locator('.artist-library-card').first().waitFor();
   await openFilters();
   await library.locator('label:has(input[name="favorite"])').click();
@@ -695,7 +905,8 @@ try {
   assert.deepEqual(artistBackup.artistPreferences,[{artist:'anmi',favorite:true,note:'星空方案，线条与色彩待比较。'}]);
   for(const secret of [token,secondToken,rbqToken])assert.ok(!JSON.stringify(artistBackup).includes(secret));
   await call('/api/artists/profile',{artist:'anmi',favorite:false,note:'临时改动'},'PUT');
-  await page.locator('[data-tab="artists"]').click();
+  if(experience&&!await page.locator('[data-tab="artists"]').isVisible()){await page.locator('#mobileMoreButton').click();await page.locator('#mobileMoreDialog').getByRole('button',{name:/ARTISTS/}).click();}
+  else await page.locator('[data-tab="artists"]').click();
   await page.locator('#importFile').setInputFiles({name:'artist-backup.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(artistBackup))});
   await page.getByText('备份已导入，包含 1 位画师的收藏和备注。',{exact:true}).waitFor();
   await libraryCard('anmi').getByRole('button',{name:'取消收藏 anmi',exact:true}).waitFor();
@@ -841,7 +1052,8 @@ try {
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await page.screenshot({path:path.join(temporary,'native-catalog-wide.png'),fullPage:false});
   await page.locator('#closeSettingsButton').click();
-  await page.locator('[data-tab="artists"]').click();
+  if(experience&&!await page.locator('[data-tab="artists"]').isVisible()){await page.locator('#mobileMoreButton').click();await page.locator('#mobileMoreDialog').getByRole('button',{name:/ARTISTS/}).click();}
+  else await page.locator('[data-tab="artists"]').click();
   // 0.7.1: 画风数据 older than this version's default (fixture-1) is offered as an update.
   await page.waitForFunction(()=>document.querySelector('.native-artist-notice:not([hidden]) p')?.textContent.startsWith('画风数据有更新'));
   await page.locator('.native-artist-notice').getByRole('button',{name:'以后再说',exact:true}).click();
@@ -880,7 +1092,8 @@ try {
   assert.ok(recoveryCalls.at(-1).includes('mock-pack-3'));
   assert.equal((await packSets())['pack-a'],'3');
   await fs.access(local('artist-resources/mock-pack-1/pack-example-preview.png'));
-  await page.locator('[data-tab="artists"]').click();
+  if(experience&&!await page.locator('[data-tab="artists"]').isVisible()){await page.locator('#mobileMoreButton').click();await page.locator('#mobileMoreDialog').getByRole('button',{name:/ARTISTS/}).click();}
+  else await page.locator('[data-tab="artists"]').click();
   await library.locator('.artist-library-card').first().waitFor();
   assert.equal(await page.locator('[data-open-artist-rotation]:visible').count(),0,'public browsing does not expose private automation');
   // Annotation-only example: the thumbnail is fetched once from the Danbooru CDN through native HTTP, then served from the local cache.
@@ -890,58 +1103,66 @@ try {
   assert.deepEqual(await remoteRead(),[200,'image/jpeg',24]);assert.deepEqual(await remoteRead(),[200,'image/jpeg',24]);
   assert.deepEqual(danbooruCalls,['/360x360/ed/f8/edf829c359d0737baa2999ca09e3952c.jpg'],'second read comes from the local cache');
   await fs.access(local('artist-cache/remote-fixture-thumb.jpg'));
-  // App update: the startup check asked GitHub once; WebView reloads within 12 hours did not ask again.
-  assert.equal(githubCalls.length,1,'automatic update check is throttled to once per 12 hours');
-  assert.equal(await page.locator('.native-update-toast').count(),0,'no toast without a newer release');
-  await page.setViewportSize({width:360,height:800});
-  await page.locator('#openSettingsButton').click();
-  const updates=page.locator('#nativeAppUpdate'),updateButton=name=>updates.getByRole('button',{name,exact:true});
-  const updateSays=async text=>{await page.waitForFunction(({text})=>document.querySelector('#nativeAppUpdate p[role="status"]')?.textContent===text,{text});};
-  await updates.scrollIntoViewIfNeeded();
-  assert.equal(await updates.locator('h2').textContent(),'应用更新');
-  assert.equal(await updates.locator('.native-update-version').textContent(),`当前版本 ${appVersion}`);
-  await updateButton('检查更新').click();
-  await updateSays('已是最新版本');
-  assert.equal(githubCalls.length,2);assert.equal(await updateButton('下载并安装').isVisible(),false);
-  githubReleases=[releaseFixture(appVersion),releaseFixture(newerVersion)];
-  await updateButton('检查更新').click();
-  await updates.locator('.native-update-found').waitFor();
-  assert.equal(await updates.locator('.native-update-found strong').textContent(),`发现新版本 ${newerVersion}`);
-  assert.equal(await updates.locator('.native-update-title').textContent(),`NAI Pocket ${newerVersion} preview`);
-  assert.equal(await updates.locator('.native-update-notes').textContent(),'本版\n新增 应用内更新\n修复若干问题','release notes: first three lines, plain text');
-  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'update section fits a narrow phone');
-  await page.screenshot({path:path.join(temporary,'native-update.png'),fullPage:false});
-  await updateButton('下载并安装').click();
-  await updateSays('请允许本应用「安装未知应用」，返回后点「安装」');
-  assert.deepEqual(updateDownloads,[{url:`${releaseAssetBase}v${newerVersion}-preview/NAI-Pocket-v${newerVersion}-preview.apk`,sha256:'',sha256Url:`${releaseAssetBase}v${newerVersion}-preview/NAI-Pocket-v${newerVersion}-preview.apk.sha256`}]);
-  await updateButton('安装').click();
-  await updateSays('已打开系统安装程序');
-  assert.equal(updateDownloads.length,1,'a downloaded package is installed without downloading again');
-  assert.deepEqual(updateInstalls.map(item=>item.path),Array(2).fill('/data/user/0/app.naipocket.local/cache/updates/NAI-Pocket-update.apk'));
-  await updateButton('忽略此版本').click();
-  await updateSays(`已忽略 ${newerVersion}`);
-  assert.equal(await updates.locator('.native-update-found').isVisible(),false);
-  const updateState=key=>db.prepare('SELECT value FROM app_state WHERE key=?').get(key)?.value;
-  { const deadline=Date.now()+3000;while(updateState('app_update_skipped')!==newerVersion&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,50)); }
-  assert.equal(updateState('app_update_skipped'),newerVersion,'the skipped version persists in native SQLite state');
-  await page.locator('#closeSettingsButton').click();
-  // Past the 12-hour window a skipped version stays quiet; a not-skipped one gets a one-line toast that opens Settings → 应用更新.
-  db.prepare("UPDATE app_state SET value='0' WHERE key='app_update_last_check'").run();
-  await page.reload();await page.waitForFunction(()=>globalThis.NAI_RUNTIME&&!document.querySelector('#appView').classList.contains('hidden'));
-  { const deadline=Date.now()+5000;while(githubCalls.length<4&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,50)); }
-  assert.equal(githubCalls.length,4);await page.waitForTimeout(200);
-  assert.equal(await page.locator('.native-update-toast').count(),0,'a skipped version is not announced');
-  db.prepare("UPDATE app_state SET value='0' WHERE key='app_update_last_check'").run();db.prepare("DELETE FROM app_state WHERE key='app_update_skipped'").run();
-  await page.reload();await page.waitForFunction(()=>globalThis.NAI_RUNTIME&&!document.querySelector('#appView').classList.contains('hidden'));
-  const updateToast=page.locator('.native-update-toast');
-  await updateToast.waitFor();await page.screenshot({path:path.join(temporary,'native-update-toast.png'),fullPage:false});
-  assert.equal(await updateToast.locator('span').textContent(),`发现新版本 ${newerVersion}`);
-  await updateToast.getByRole('button',{name:'查看',exact:true}).click();
-  await updates.locator('.native-update-found').waitFor();
-  assert.equal(await page.locator('#settingsDialog').evaluate(el=>el.open),true,'the toast opens Settings');
-  assert.equal(await updateToast.count(),0);
-  await page.locator('#closeSettingsButton').click();
-  assert.equal(githubCalls.length,5);
+  if(experience){
+    assert.equal(githubCalls.length,0,'Endfield never checks upstream release packages');
+    await page.locator('#openSettingsButton').click();
+    assert.match(await page.locator('.native-endfield-project').textContent(),/不接收原版自动更新/);
+    assert.equal(await page.locator('#nativeAppUpdate').count(),0);
+    await page.locator('#closeSettingsButton').click();
+  }else{
+    // App update: the startup check asked GitHub once; WebView reloads within 12 hours did not ask again.
+    assert.equal(githubCalls.length,1,'automatic update check is throttled to once per 12 hours');
+    assert.equal(await page.locator('.native-update-toast').count(),0,'no toast without a newer release');
+    await page.setViewportSize({width:360,height:800});
+    await page.locator('#openSettingsButton').click();
+    const updates=page.locator('#nativeAppUpdate'),updateButton=name=>updates.getByRole('button',{name,exact:true});
+    const updateSays=async text=>{await page.waitForFunction(({text})=>document.querySelector('#nativeAppUpdate p[role="status"]')?.textContent===text,{text});};
+    await updates.scrollIntoViewIfNeeded();
+    assert.equal(await updates.locator('h2').textContent(),'应用更新');
+    assert.equal(await updates.locator('.native-update-version').textContent(),`当前版本 ${appVersion}`);
+    await updateButton('检查更新').click();
+    await updateSays('已是最新版本');
+    assert.equal(githubCalls.length,2);assert.equal(await updateButton('下载并安装').isVisible(),false);
+    githubReleases=[releaseFixture(appVersion),releaseFixture(newerVersion)];
+    await updateButton('检查更新').click();
+    await updates.locator('.native-update-found').waitFor();
+    assert.equal(await updates.locator('.native-update-found strong').textContent(),`发现新版本 ${newerVersion}`);
+    assert.equal(await updates.locator('.native-update-title').textContent(),`NAI Pocket ${newerVersion} preview`);
+    assert.equal(await updates.locator('.native-update-notes').textContent(),'本版\n新增 应用内更新\n修复若干问题','release notes: first three lines, plain text');
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'update section fits a narrow phone');
+    await page.screenshot({path:path.join(temporary,'native-update.png'),fullPage:false});
+    await updateButton('下载并安装').click();
+    await updateSays('请允许本应用「安装未知应用」，返回后点「安装」');
+    assert.deepEqual(updateDownloads,[{url:`${releaseAssetBase}v${newerVersion}-preview/NAI-Pocket-v${newerVersion}-preview.apk`,sha256:'',sha256Url:`${releaseAssetBase}v${newerVersion}-preview/NAI-Pocket-v${newerVersion}-preview.apk.sha256`}]);
+    await updateButton('安装').click();
+    await updateSays('已打开系统安装程序');
+    assert.equal(updateDownloads.length,1,'a downloaded package is installed without downloading again');
+    assert.deepEqual(updateInstalls.map(item=>item.path),Array(2).fill('/data/user/0/app.naipocket.local/cache/updates/NAI-Pocket-update.apk'));
+    await updateButton('忽略此版本').click();
+    await updateSays(`已忽略 ${newerVersion}`);
+    assert.equal(await updates.locator('.native-update-found').isVisible(),false);
+    const updateState=key=>db.prepare('SELECT value FROM app_state WHERE key=?').get(key)?.value;
+    { const deadline=Date.now()+3000;while(updateState('app_update_skipped')!==newerVersion&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,50)); }
+    assert.equal(updateState('app_update_skipped'),newerVersion,'the skipped version persists in native SQLite state');
+    await page.locator('#closeSettingsButton').click();
+    // Past the 12-hour window a skipped version stays quiet; a not-skipped one gets a one-line toast that opens Settings → 应用更新.
+    db.prepare("UPDATE app_state SET value='0' WHERE key='app_update_last_check'").run();
+    await page.reload();await page.waitForFunction(()=>globalThis.NAI_RUNTIME&&!document.querySelector('#appView').classList.contains('hidden'));
+    { const deadline=Date.now()+5000;while(githubCalls.length<4&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,50)); }
+    assert.equal(githubCalls.length,4);await page.waitForTimeout(200);
+    assert.equal(await page.locator('.native-update-toast').count(),0,'a skipped version is not announced');
+    db.prepare("UPDATE app_state SET value='0' WHERE key='app_update_last_check'").run();db.prepare("DELETE FROM app_state WHERE key='app_update_skipped'").run();
+    await page.reload();await page.waitForFunction(()=>globalThis.NAI_RUNTIME&&!document.querySelector('#appView').classList.contains('hidden'));
+    const updateToast=page.locator('.native-update-toast');
+    await updateToast.waitFor();await page.screenshot({path:path.join(temporary,'native-update-toast.png'),fullPage:false});
+    assert.equal(await updateToast.locator('span').textContent(),`发现新版本 ${newerVersion}`);
+    await updateToast.getByRole('button',{name:'查看',exact:true}).click();
+    await updates.locator('.native-update-found').waitFor();
+    assert.equal(await page.locator('#settingsDialog').evaluate(el=>el.open),true,'the toast opens Settings');
+    assert.equal(await updateToast.count(),0);
+    await page.locator('#closeSettingsButton').click();
+    assert.equal(githubCalls.length,5);
+  }
   assert.deepEqual(errors,[]);
   // Start-up watchdog (0.7.5): a start that takes long names its step instead of hanging on the launch screen,
   // warns against uninstalling, and gives way to the editor by itself once the step finishes.
@@ -1000,7 +1221,7 @@ try {
   assert.equal(await recovered.getByRole('button',{name:'知道了',exact:true}).count(),1,'the card stays, now with 知道了');
   await recovered.getByRole('button',{name:'知道了',exact:true}).click();
   assert.deepEqual(errors,[]);
-  console.log('Offline native wiring passed: UI token entry/rollback, dual-provider routing, Vibe consent/cache, gallery/export, public NAX preview, shared artist library (search/favourites/资料 notes/style filters/reload/Prompt insertion/backup import, no management), Settings resource packs (import/catalog/download/cancel/atomic commit), app update (12-hour throttle, check none/found, download/permission/install, skip, startup toast), native back through panels/detail/list and 360px layout. No upstream network used.');
+  console.log('Offline native wiring passed: UI token entry/rollback, dual-provider routing, Vibe consent/cache, gallery/export, public NAX preview, shared artist library (search/favourites/资料 notes/style filters/reload/Prompt insertion/backup import, no management), Settings resource packs (import/catalog/download/cancel/atomic commit), profile-specific update behavior (upstream check/install or independent Endfield link), native back through panels/detail/list and 360px layout. No upstream network used.');
   console.log(`Screenshot: ${path.join(temporary,'native-gallery.png')}`);
   }
 } finally { if(browser)await browser.close();await new Promise(resolve=>server.close(resolve));db.close(); }

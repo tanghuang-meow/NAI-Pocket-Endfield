@@ -7,10 +7,13 @@
 // to the editor goes through the `editor` operations app.js provides, which
 // own rendering and undo grouping; `tags` supplies the editor's Tag parsing,
 // presence key and formatting so chips match what the editor would make.
-
+import { codexEntryKey, randomCodexPosition, validCodexEntryKey } from './codex-core.js';
+import { creationDialog } from './workspace-library.js';
 
 const CODEX_NSFW_KEY = 'nai-pocket-codex-nsfw';
 const CODEX_LAST_KEY = 'nai-pocket-codex-last';
+const CODEX_FAVORITES_KEY = 'nai-pocket-codex-favorites-v1';
+const MAX_FAVORITES = 2000;
 const CODEX_PAGE = 40;
 const CODEX_TYPES = { codex: '法典', string: '画师串', composition: '构图', pack: '图包' };
 const CODEX_SAMPLER_LABELS = Object.freeze({ k_euler_ancestral: 'Euler A', k_euler: 'Euler', k_dpmpp_2s_ancestral: 'DPM++ 2S A', k_dpmpp_2m_sde: 'DPM++ 2M SDE', k_dpmpp_2m: 'DPM++ 2M', k_dpmpp_sde: 'DPM++ SDE' });
@@ -44,11 +47,104 @@ export function createCodexPanel({ api, toast, isActive, tags: tagTools, editor,
   const codexTags = tagTools.parse;
   const codexTagKey = tagTools.key;
   // `base`: the position of entries[0] in the section — non-zero after a jump with the rail.
-  const codexState = { site: '', list: null, id: '', meta: null, path: [], q: '', tree: [], entries: [], base: 0, total: 0, token: 0, loading: false, nsfw: false };
+  const codexState = { site: '', list: null, id: '', meta: null, path: [], q: '', tree: [], entries: [], base: 0, total: 0, token: 0, loading: false, nsfw: storage.get(CODEX_NSFW_KEY)==='1' };
   // Copying Tags from an entry: each prompt block is shown as chips. Tags that
   // are already in the prompt are marked 「已有」 and start deselected; a tap
   // toggles a chip, and the block's action appends only the selected ones.
-  let codexDetail = null; // { index, blocks: [{ key, label, name, raw, tags: [{ tag, present, selected }], ucTags }] }
+  let codexDetail = null, randomPick = null;
+  let favorites = [];
+  try {
+    const data = JSON.parse(storage.get(CODEX_FAVORITES_KEY) || '[]');
+    if (Array.isArray(data)) {
+      favorites = data.filter(item => /^[A-Za-z0-9_-]{1,80}$/.test(item?.book || '') &&
+        validCodexEntryKey(item.key) && typeof item.title === 'string').slice(0, MAX_FAVORITES);
+    }
+  } catch {}
+  const matchesFavorite = (a, b) => a.book === b.book && a.key === b.key;
+  const visibleFavorites = () => favorites.filter(item => codexState.nsfw ||
+    (!item.nsfw && !codexState.list?.some(book => book.id === item.book && book.nsfw)));
+  function syncCodexActions() {
+    const count = visibleFavorites().length;
+    $('#codexFavorites').textContent = count ? `收藏 ${count}` : '收藏';
+    $('#codexRandom').disabled = codexState.loading || !codexState.total || $('#codexSearch').value.trim() !== codexState.q;
+  }
+  function writeFavorites(next) {
+    try {
+      const value = JSON.stringify(next);
+      storage.set(CODEX_FAVORITES_KEY, value);
+      if (storage.get(CODEX_FAVORITES_KEY) !== value) throw new Error();
+    } catch {
+      toast('无法保存法典收藏，请检查设备存储。', 'error');
+      return false;
+    }
+    favorites = next;
+    syncCodexActions();
+    return true;
+  }
+  function toggleFavorite(item) {
+    const selected = favorites.some(value => matchesFavorite(value, item));
+    if (!selected && favorites.length >= MAX_FAVORITES) {
+      toast(`最多保留 ${MAX_FAVORITES} 个法典收藏，请先移除不用的条目。`, 'error');
+      return selected;
+    }
+    const next = selected ? favorites.filter(value => !matchesFavorite(value, item)) : [item, ...favorites];
+    return writeFavorites(next) ? !selected : selected;
+  }
+  function openFavorites() {
+    if (!isActive() || document.querySelector('[data-codex-favorites][open]')) return;
+    const { dialog, body } = creationDialog('法典收藏', 'CODEX FAVORITES', { small: true });
+    dialog.dataset.codexFavorites = '';
+    dialog.setAttribute('aria-label', '法典收藏');
+    const status = el('p', 'hint');
+    status.setAttribute('role', 'status');
+    let shown = 40;
+    async function showFavorite(item) {
+      const controls = [...body.querySelectorAll('button')];
+      controls.forEach(control => { control.disabled = true; });
+      status.textContent = '正在打开收藏…';
+      status.hidden = false;
+      try {
+        const result = await api(`/api/codex/${encodeURIComponent(item.book)}?${new URLSearchParams({ entry: item.key })}`);
+        if (!dialog.open || !isActive()) return;
+        if (result.meta?.nsfw && !codexState.nsfw) throw new Error('请先启用该法典来源的显示。');
+        dialog.close();
+        openCodexEntry(result.entry, result.meta, { fromFavorites: true });
+      } catch (error) {
+        status.textContent = `打开失败：${error.message}`;
+      } finally {
+        controls.forEach(control => { control.disabled = false; });
+      }
+    }
+    function render() {
+      const items = visibleFavorites();
+      status.hidden = true;
+      body.replaceChildren(el('p', 'hint', items.length ? `本机收藏 ${items.length} 条` :
+        '还没有收藏。打开一个法典条目后，点右上方的「收藏」。'), status);
+      for (const item of items.slice(0, shown)) {
+        const row = el('div', 'creation-row codex-favorite-item'), content = el('div');
+        content.append(el('strong', '', item.title), el('small', '', item.source || item.book));
+        const actions = el('div', 'inline-actions');
+        const open = el('button', 'ghost', '打开');
+        open.type = 'button';
+        open.onclick = () => showFavorite(item);
+        const remove = el('button', 'ghost', '取消收藏');
+        remove.type = 'button';
+        remove.onclick = () => { if (!toggleFavorite(item)) render(); };
+        actions.append(open, remove);
+        content.append(actions);
+        row.append(content);
+        body.append(row);
+      }
+      if (items.length > shown) {
+        const more = el('button', 'ghost', '加载更多收藏');
+        more.type = 'button';
+        more.onclick = () => { shown += 40; render(); };
+        body.append(more);
+      }
+    }
+    render();
+    dialog.showModal();
+  }
 
   // The 法典 tab loads its index the first time it is shown.
   async function ensureCodexLoaded() {
@@ -74,6 +170,7 @@ export function createCodexPanel({ api, toast, isActive, tags: tagTools, editor,
     // First visit opens the first real 法典 rather than an artist-string list.
     codexState.id = visible.some(item => item.id === last) ? last : (visible.find(item => item.type === 'codex') || visible[0])?.id || '';
     renderCodexBooks();
+    syncCodexActions();
     await loadCodexPage(true);
   }
 
@@ -130,12 +227,14 @@ export function createCodexPanel({ api, toast, isActive, tags: tagTools, editor,
   // reset: start the section at `start` (0 = the top; the rail jumps elsewhere). Otherwise the next page.
   async function loadCodexPage(reset, start = 0) {
     if (!codexState.id) {
+      codexState.total=0;codexState.entries=[];codexState.loading=false;codexState.token++;syncCodexActions();
       $('#codexGrid').replaceChildren(el('p', 'codex-empty', '没有可显示的法典。'));
       return;
     }
     if (codexState.loading && !reset) return;
     const token = ++codexState.token;
     codexState.loading = true;
+    syncCodexActions();
     const loaded = codexState.entries.length;
     const offset = reset ? start : codexState.base + loaded;
     if (reset) { $('#codexGrid').replaceChildren(el('p', 'codex-empty', start ? `正在跳到第 ${start + 1} 条…` : '正在载入…首次打开一部法典需要几秒。')); scrollCodexTop(); }
@@ -147,16 +246,39 @@ export function createCodexPanel({ api, toast, isActive, tags: tagTools, editor,
       codexState.meta = page.meta;
       codexState.tree = page.tree;
       codexState.total = page.total;
-      if (reset) codexState.base = offset;
+      if (reset) codexState.base = Number(page.offset)||0;
       codexState.entries = reset ? page.entries : codexState.entries.concat(page.entries);
       renderCodexPath();
       renderCodexGrid(reset ? 0 : loaded);
       renderCodexCredit();
+      return true;
     } catch (error) {
-      if (token === codexState.token) $('#codexGrid').replaceChildren(el('p', 'codex-empty', `读取失败：${error.message}`));
+      if (token === codexState.token) {
+        if(reset){codexState.total=0;codexState.entries=[];}
+        $('#codexGrid').replaceChildren(el('p', 'codex-empty', `读取失败：${error.message}`));
+      }
     } finally {
-      if (token === codexState.token) { codexState.loading = false; syncCodexRail(); }
+      if (token === codexState.token) { codexState.loading = false; syncCodexRail(); syncCodexActions(); }
     }
+  }
+
+  async function openRandom() {
+    if(codexState.loading||$('#codexRandom').disabled)return;
+    const scope=JSON.stringify([codexState.id,codexState.path,codexState.q]);
+    const previous=randomPick?.scope===scope?randomPick.index:codexState.base+firstVisibleIndex();
+    const index=randomCodexPosition(codexState.total,previous);
+    if(index<0)return;
+    if(index<codexState.base||index>=codexState.base+codexState.entries.length){
+      const loaded=await loadCodexPage(true,Math.floor(index/CODEX_PAGE)*CODEX_PAGE);
+      if (!loaded || !isActive() || $('#codexSearch').value.trim() !== codexState.q ||
+        JSON.stringify([codexState.id,codexState.path,codexState.q]) !== scope) return;
+    }
+    const local=index-codexState.base;
+    if(!codexState.entries[local])return;
+    randomPick={scope,index};
+    const card=$(`#codexGrid .codex-card[data-codex-index="${local}"]`);
+    if(card)window.scrollBy({top:card.getBoundingClientRect().top-visibleTop(),behavior:'instant'});
+    openCodexDetail(local);
   }
 
   // 载入前面: the page before entries[0]. The grid is laid out again and the card that was first stays
@@ -165,6 +287,7 @@ export function createCodexPanel({ api, toast, isActive, tags: tagTools, editor,
     if (!codexState.base || codexState.loading) return;
     const token = ++codexState.token;
     codexState.loading = true;
+    syncCodexActions();
     const offset = Math.max(0, codexState.base - CODEX_PAGE), count = codexState.base - offset;
     const params = new URLSearchParams({ path: codexState.path.join('/'), q: codexState.q, offset: String(offset), limit: String(count) });
     try {
@@ -179,7 +302,7 @@ export function createCodexPanel({ api, toast, isActive, tags: tagTools, editor,
     } catch (error) {
       if (token === codexState.token) toast(`读取失败：${error.message}`, 'error');
     } finally {
-      if (token === codexState.token) { codexState.loading = false; syncCodexRail(); }
+      if (token === codexState.token) { codexState.loading = false; syncCodexRail(); syncCodexActions(); }
     }
   }
 
@@ -430,10 +553,12 @@ export function createCodexPanel({ api, toast, isActive, tags: tagTools, editor,
   });
 
   function openCodexDetail(index) {
-    const entry = codexState.entries[index];
+    openCodexEntry(codexState.entries[index],codexState.meta);
+  }
+  function openCodexEntry(entry,source,{fromFavorites=false}={}) {
     if (!entry) return;
     const present = editor.globalTagKeys();
-    codexDetail = { index, translations: new Map(), blocks: [
+    codexDetail = { entry, fromFavorites, translations: new Map(), blocks: [
       ...(entry.prompt ? [codexBlock('main', '主提示词', '', entry.prompt, present)] : []),
       ...entry.characters.map((character, n) => codexBlock(`c${n}`, genericCharacterLabel(character.label) ? `角色 ${n + 1}` : character.label,
         genericCharacterLabel(character.label) ? '' : character.label, character.prompt, present, character.negative)),
@@ -446,6 +571,15 @@ export function createCodexPanel({ api, toast, isActive, tags: tagTools, editor,
     back.dataset.codexBack = '';
     back.setAttribute('aria-label', '返回列表');
     head.append(back, el('strong', '', entry.title || '未命名'));
+    if(source?.id){
+      const item={book:source.id,key:codexEntryKey(entry),title:String(entry.title||'未命名').slice(0,160),
+        source:String(source.title||source.id).slice(0,160),nsfw:source.nsfw===true};
+      const favorite=el('button','ghost codex-save-favorite');favorite.type='button';
+      const paint=value=>{favorite.textContent=value?'已收藏':'收藏';favorite.setAttribute('aria-pressed',String(value));};
+      paint(favorites.some(value=>matchesFavorite(value,item)));
+      favorite.onclick=()=>paint(toggleFavorite(item));
+      head.append(favorite);
+    }
     const body = el('div', 'codex-detail-body');
     const media = el('div', 'cx-media');
     if (entry.image) media.append(codexImage(entry, 'codex-detail-image'));
@@ -558,7 +692,7 @@ export function createCodexPanel({ api, toast, isActive, tags: tagTools, editor,
       return section;
     });
     const characters = codexDetail.blocks.filter(block => isCharacterBlock(block.key) && matchingCharacterIndex(block.tags.map(item => item.tag)) < 0).length;
-    const params = codexState.entries[codexDetail.index]?.params;
+    const params = codexDetail.entry?.params;
     if (params) sections.unshift(codexParamsSection(params));
     if (characters > 1 || (characters && codexDetail.blocks[0]?.key === 'main')) {
       const all = el('button', 'codex-apply-all', `全部追加：主提示词 + ${characters} 个角色`);
@@ -566,7 +700,7 @@ export function createCodexPanel({ api, toast, isActive, tags: tagTools, editor,
       all.dataset.cxApplyAll = '';
       sections.push(all);
     }
-    const entry = codexState.entries[codexDetail.index];
+    const entry = codexDetail.entry;
     const replaced = editor.characterCount();
     const reproduce = el('button', 'cx-reproduce', '一键复现：提示词、负面、参数和角色');
     reproduce.type = 'button';
@@ -595,6 +729,14 @@ export function createCodexPanel({ api, toast, isActive, tags: tagTools, editor,
     if (detail) { detail.hidden = true; detail.replaceChildren(); }
     codexDetail = null;
     document.body.classList.remove('codex-detail-open');
+  }
+  function back() {
+    if(!$('#codexSourcePanel').hidden){toggleCodexSources(false);return true;}
+    if(!codexDetail)return false;
+    const fromFavorites=codexDetail.fromFavorites;
+    closeCodexDetail();
+    if(fromFavorites)openFavorites();
+    return true;
   }
 
   function characterToast({ created, skipped, limit }) {
@@ -668,7 +810,7 @@ export function createCodexPanel({ api, toast, isActive, tags: tagTools, editor,
   // 一键复现: global Tags, negative, characters and parameters from the entry,
   // as one undo step (parameters are form fields, outside Tag history).
   function reproduceCodexEntry() {
-    const entry = codexState.entries[codexDetail.index];
+    const entry = codexDetail.entry;
     if (!entry) return;
     const result = editor.replaceWithEntry({
       tags: codexTags(entry.prompt),
@@ -684,8 +826,7 @@ export function createCodexPanel({ api, toast, isActive, tags: tagTools, editor,
     const panel = $('#codexTab');
     if (!panel) return;
     document.addEventListener('keydown', event => {
-      if (event.key === 'Escape' && !$('#codexSourcePanel').hidden) return toggleCodexSources(false);
-      if (event.key === 'Escape' && !$('#codexDetail').hidden) closeCodexDetail();
+      if (event.key === 'Escape'&&isActive()&&!document.querySelector('dialog[open]')&&back())event.preventDefault();
     });
     document.addEventListener('pointerdown', event => {
       if (!$('#codexSourcePanel').hidden && !event.target.closest('#codexSourcePanel, #codexSourceButton')) toggleCodexSources(false);
@@ -705,20 +846,25 @@ export function createCodexPanel({ api, toast, isActive, tags: tagTools, editor,
       const keep = visible.some(item => item.id === codexState.id);
       if (!keep) { codexState.id = visible[0]?.id || ''; codexState.path = []; }
       renderCodexBooks();
+      syncCodexActions();
       if (!keep) loadCodexPage(true);
     });
     let searchTimer = 0;
     $('#codexSearch').addEventListener('input', event => {
       clearTimeout(searchTimer);
+      syncCodexActions();
       searchTimer = setTimeout(() => { codexState.q = event.target.value.trim(); loadCodexPage(true); }, 280);
     });
     $('#codexMore').addEventListener('click', () => loadCodexPage(false));
+    $('#codexFavorites').addEventListener('click',openFavorites);
+    $('#codexRandom').addEventListener('click',()=>{void openRandom();});
+    syncCodexActions();
     panel.addEventListener('click', async event => {
       const book = event.target.closest('[data-codex-book]');
       if (event.target.closest('#codexSourceButton')) return toggleCodexSources();
       if (book) {
         toggleCodexSources(false);
-        if (book.dataset.codexBook === codexState.id) return;
+        if (book.dataset.codexBook === codexState.id && !codexState.path.length) return;
         codexState.id = book.dataset.codexBook;
         codexState.path = [];
         storage.set(CODEX_LAST_KEY, codexState.id);
@@ -742,7 +888,7 @@ export function createCodexPanel({ api, toast, isActive, tags: tagTools, editor,
       document.querySelectorAll('.codex-card.quick-open').forEach(node => node.classList.remove('quick-open'));
       const card = event.target.closest('[data-codex-entry]');
       if (card) return openCodexDetail(Number(card.dataset.codexEntry));
-      if (event.target.closest('[data-codex-back]')) return closeCodexDetail();
+      if (event.target.closest('[data-codex-back]')) return back();
       const chip = event.target.closest('[data-cx-tag]');
       if (chip && codexDetail) {
         const item = codexDetail.blocks.find(block => block.key === chip.dataset.cxBlock)?.tags[Number(chip.dataset.cxTag)];
@@ -777,7 +923,7 @@ export function createCodexPanel({ api, toast, isActive, tags: tagTools, editor,
         return toast(`负面提示词已替换为 ${count} 个 Tag，可撤销。`, 'success');
       }
       if (event.target.closest('[data-cx-params]') && codexDetail) {
-        editor.applyParams(codexState.entries[codexDetail.index]?.params);
+        editor.applyParams(codexDetail.entry?.params);
         return toast('已套用这张图的参数，Seed 已固定。', 'success');
       }
       if (event.target.closest('[data-cx-reproduce]') && codexDetail) return reproduceCodexEntry();
@@ -801,7 +947,8 @@ export function createCodexPanel({ api, toast, isActive, tags: tagTools, editor,
     Object.assign(codexState, { list: null, id: '', meta: null, path: [], q: '', tree: [], entries: [], base: 0, total: 0, token: codexState.token + 1, loading: false, nsfw: false, opening: false });
     $('#codexGrid')?.replaceChildren();
     syncCodexRail();
+    syncCodexActions();
   }
 
-  return { bind: bindCodex, ensureLoaded: ensureCodexLoaded, stickHeader: stickCodexHeader, closeDetail: closeCodexDetail, reset: resetCodex };
+  return { bind: bindCodex, ensureLoaded: ensureCodexLoaded, stickHeader: stickCodexHeader, closeDetail: closeCodexDetail, back, reset: resetCodex };
 }

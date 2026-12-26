@@ -39,10 +39,17 @@ public class PocketMediaClient extends BridgeWebViewClient {
     }
     @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
         if ("https".equals(request.getUrl().getScheme()) && "localhost".equals(request.getUrl().getHost()) && request.getUrl().getPath().startsWith("/api/")) {
-            Entry entry = media.get(request.getUrl().getPath());
+            String path = request.getUrl().getPath();
+            Entry entry = media.get(path);
             try {
+                // A cleared preview can still be registered. Serve the durable
+                // thumbnail until the app requests and regenerates the preview.
+                if (entry != null && path.startsWith("/api/images/") && path.endsWith("/preview") && !entry.file.isFile()) {
+                    entry = media.get(path.substring(0, path.length() - "preview".length()) + "thumbnail");
+                }
                 if (entry != null && (request.getMethod().equals("GET") || request.getMethod().equals("HEAD"))) {
-                    return new WebResourceResponse(entry.mime, null, 200, "OK", Collections.singletonMap("Cache-Control", "no-store"),
+                    String cache = path.endsWith("/thumbnail") && !path.startsWith("/api/images/trash/") ? "private, max-age=86400" : "no-store";
+                    return new WebResourceResponse(entry.mime, null, 200, "OK", Collections.singletonMap("Cache-Control", cache),
                         request.getMethod().equals("HEAD") ? new ByteArrayInputStream(new byte[0]) : new FileInputStream(entry.file));
                 }
             } catch (Exception ignored) {}

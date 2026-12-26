@@ -86,10 +86,10 @@ export function openQueue(database, settings, providers, client, media, assets) 
   });
   function kick() { runner.kick().catch(() => {}); }
   return { control, jobs, resources, state, kick, phoneGallery,
-    async enqueue(raw, count) {
+    async enqueue(raw, count, folderId = null) {
       const state = sanitizeGenerationState(raw);
       await assets.prepareVibeGeneration(state);
-      const result = await enqueueBatch(state, count); kick(); return result;
+      const result = await enqueueBatch(state, count, folderId); kick(); return result;
     },
     async start() { await control.recoverOrphanedRunningJobs(); kick(); },
     // One fixed seed; only the editor's artist weights change (and one candidate artist in the 加画师 modes).
@@ -103,7 +103,7 @@ export function openQueue(database, settings, providers, client, media, assets) 
       const seed = Number.isInteger(numeric) && numeric >= 0 && numeric <= 4294967295 ? numeric : crypto.getRandomValues(new Uint32Array(1))[0];
       const { plan, count, jobs } = artistStorm.stormJobs(generationState, options, { maxSize: settings.maxQueueSize, seed });
       const batchId = ids.next(), now = Date.now();
-      const rows = jobs.map((job, index) => ({ id: ids.next(), batchId, position: index + 1, json: JSON.stringify(job.state), seed, now }));
+      const rows = jobs.map((job, index) => ({ id: ids.next(), batchId, position: index + 1, json: JSON.stringify(job.state), seed, now, folderId: options.folderId }));
       await generationStore.enqueue(rows, settings.maxQueueSize, rawControl.appendJobLog);
       await state.set(LAST_STORM_KEY, batchId);
       kick();

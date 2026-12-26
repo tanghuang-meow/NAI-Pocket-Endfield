@@ -1,15 +1,20 @@
 {
   "name": "nai-pocket-android",
   "version": "0.7.10",
+  "endfieldBuild": { "revision": 14, "versionCode": 46 },
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:experience": "node scripts/build.mjs --experience",
     "android:experience": "node scripts/android.mjs release --experience",
-    "test:experience": "node ../tests/download-preferences.test.mjs && node ../tests/trash-preview.test.mjs && node ../tests/gallery-order.test.mjs && npm run test:media-routes && npm run build:experience && node tests/offline-integration.mjs --experience --experience-checks && node tests/offline-integration.mjs --experience --gallery-checks && node tests/offline-integration.mjs --experience --prompt-selection-checks && node tests/offline-integration.mjs --experience --usability-checks",
+    "test:experience": "node ../tests/download-preferences.test.mjs && node ../tests/trash-preview.test.mjs && node ../tests/gallery-order.test.mjs && npm run test:android-schema && npm run test:media-routes && node tests/startup-diagnostics.test.mjs && npm run build:experience && node tests/offline-integration.mjs --experience --startup-diagnostics-checks && node tests/offline-integration.mjs --experience --startup-recovery-checks && node tests/offline-integration.mjs --experience --experience-checks && node tests/offline-integration.mjs --experience --gallery-checks && node tests/offline-integration.mjs --experience --folder-checks && node tests/offline-integration.mjs --experience --prompt-selection-checks && node tests/offline-integration.mjs --experience --usability-checks && node tests/offline-integration.mjs --experience --material-checks && node tests/offline-integration.mjs --experience --comparison-checks",
+    "test:startup-diagnostics": "node tests/startup-diagnostics.test.mjs && npm run build:experience && node tests/offline-integration.mjs --experience --startup-diagnostics-checks",
+    "test:android-schema": "node tests/android-schema-compat.test.mjs",
     "test:media-routes": "node tests/media-routes.test.mjs",
+    "test:gallery-enhancements": "node ../tests/gallery-enhancements.test.mjs && npm run build:experience && node tests/offline-integration.mjs --experience --gallery-enhancement-checks",
     "test:booru": "node tests/booru.test.mjs && npm run build:experience && node tests/offline-integration.mjs --experience --booru-checks",
+    "test:reference-navigation": "node ../tests/codex-browsing.test.mjs && npm run build:experience && node tests/offline-integration.mjs --experience --reference-navigation-checks",
     "sync": "npm run build && cap sync android",
     "android": "node scripts/android.mjs",
     "android:release": "node scripts/android.mjs release",
@@ -19,7 +24,10 @@
     "test:artist-resources": "node scripts/test-artist-resources.mjs",
     "preview:offline": "npm run build && node tests/offline-integration.mjs --preview",
     "test:focused-inpaint": "node tests/focused-inpaint-native.test.mjs",
-    "test:relay-settings": "node tests/relay-settings.test.mjs"
+    "test:relay-settings": "node tests/relay-settings.test.mjs",
+    "test:materials": "node ../tests/materials.test.mjs && npm run build:experience && node tests/offline-integration.mjs --experience --material-checks",
+    "test:comparison": "node ../tests/image-compare.test.mjs && npm run build:experience && node tests/offline-integration.mjs --experience --comparison-checks",
+    "test:creation-stage2": "npm --prefix .. run test:creation-stage2 && npm run build:experience && node tests/offline-integration.mjs --experience --creation-stage2-checks"
   },
   "dependencies": {
     "@capacitor-community/sqlite": "8.1.1",

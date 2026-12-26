@@ -106,11 +106,13 @@ const assetsOf = meta => ({ id: text(meta.id), assetPathMode: text(meta.assetPat
 export function expandEntry(assets, compact, media) {
   const asset = { assetRev: compact.rev || '', assetCodexId: compact.codex || '' };
   const url = file => imageUrl(assets, asset, file, media);
+  const entryKey = codexEntryKey(compact);
   return {
     id: compact.id, title: compact.title, path: compact.path, prompt: compact.prompt, characters: compact.characters || [], isNew: compact.isNew === true,
     negative: compact.negative || '', params: compact.params || null, note: compact.note || '',
     image: url(compact.image || ''), images: (compact.images || (compact.image ? [compact.image] : [])).map(url),
-    width: compact.width || 0, height: compact.height || 0
+    width: compact.width || 0, height: compact.height || 0,
+    ...(entryKey.startsWith('entry:') ? { entryKey } : {})
   };
 }
 
@@ -125,6 +127,42 @@ export function withCurrentIndex(data, meta, media) {
 
 const slimTree = nodes => (Array.isArray(nodes) ? nodes : []).filter(n => n && typeof n.name === 'string')
   .map(n => ({ name: n.name, count: Number(n.count) || 0, children: slimTree(n.children) }));
+
+export const validCodexEntryKey = key => typeof key === 'string' &&
+  ((key.startsWith('id:') && key.length > 3 && key.length <= 515) || /^entry:[0-9a-f]{16}$/.test(key));
+
+export function codexEntryKey(entry) {
+  const id = text(entry.id);
+  if (id && id.length <= 512) return 'id:' + id;
+  if (validCodexEntryKey(entry.entryKey)) return entry.entryKey;
+  // Some packs omit IDs. Identify the entry from its content and source file
+  // names, before those names are expanded into display URLs.
+  const value = JSON.stringify([id, entry.title, entry.path, entry.prompt, entry.characters || [],
+    entry.negative || '', entry.image || '', entry.images || []]);
+  let a = 0x811c9dc5, b = 0x9e3779b9;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    a = Math.imul(a ^ code, 16777619);
+    b = Math.imul(b ^ code, 0x85ebca6b);
+  }
+  return 'entry:' + [a, b].map(n => (n >>> 0).toString(16).padStart(8, '0')).join('');
+}
+
+export function findCodexEntry(data, key) {
+  if (!validCodexEntryKey(key)) return null;
+  const match = key.startsWith('id:') ? data.entries.find(entry => entry.id === key.slice(3)) :
+    data.entries.find(entry => codexEntryKey(entry) === key);
+  if (!match) return null;
+  return data.format === CODEX_DATA_FORMAT ? expandEntry(data.assets, match, data.media) : match;
+}
+
+export function randomCodexPosition(total, previous = -1, random = Math.random) {
+  if (!Number.isSafeInteger(total) || total < 1) return -1;
+  if (total === 1) return 0;
+  if (previous < 0 || previous >= total) return Math.floor(random() * total);
+  const index = Math.floor(random() * (total - 1));
+  return index >= previous ? index + 1 : index;
+}
 
 export function queryCodexData(data, { path: rawPath = '', q = '', offset = 0, limit = 40 } = {}) {
   const segments = String(rawPath || '').split('/').map(s => s.trim()).filter(Boolean).slice(0, 6);

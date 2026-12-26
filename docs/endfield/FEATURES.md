@@ -1,6 +1,6 @@
 # NAI Pocket Endfield 功能图解
 
-以下是 **0.7.10-endfield.6 实际界面**在隔离演示环境中的截图，不是概念设计。
+以下包含 **0.7.10-endfield.6 与 .7 实际界面**在隔离演示环境中的截图，不是概念设计。
 示例图片、账号和失败任务是合成测试数据；没有使用个人图库、真实 Token 或第三方画作。
 点开图片可以查看大图。截图演示界面和操作入口，不代表所有手机上的系统授权、网络和后台行为已经验收。
 
@@ -43,6 +43,14 @@
 
 设置 → ENDFIELD 提供「项目主页」「下载与更新」，下方「关于」继续保留原作者的项目与署名。
 **个人入口只在 `endfield-release` 分支；上游 PR #3 的代码不包含它。**
+
+## .7 新版细节
+
+<img src="booru-tags-light.jpg" width="300" alt="浅色画廊标签"> <img src="booru-tags-dark.jpg" width="300" alt="深色画廊标签">
+
+<img src="booru-confirm-blue-coral.jpg" width="300" alt="替换标签确认"> <img src="balance-aurora.jpg" width="300" alt="余额查询演示">
+
+余额截图使用合成测试账号。实际 Aurora 点数查询已用专门测试密钥验证，密钥不会随代码发布。
 
 ## 单张原图
 

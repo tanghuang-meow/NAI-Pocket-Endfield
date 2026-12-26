@@ -102,7 +102,15 @@ async function translateText(rawText, rawSource = 'en', rawTarget = 'zh-CN', opt
   if (source === target) return { text, source, target, provider: 'identity', cached: true, status: 'identity' };
 
   const force = options.force === true;
-  const cached = force ? null : await readCache(text, source, target);
+  let cached = force ? null : await readCache(text, source, target);
+  // Danbooru keeps underscores in search tags; editor cards may use spaces.
+  if (!force && source === 'en' && /^[^\s]+(?:_[^\s]+)+$|^\S+(?: \S+)+$/u.test(text)) {
+    const alternate = text.includes('_') ? text.replace(/_/g, ' ') : text.replace(/ /g, '_');
+    if (!cached?.manual && alternate !== text) {
+      const equivalent = await readCache(alternate, source, target);
+      if (equivalent?.manual || !cached) cached = equivalent;
+    }
+  }
   if (cached) return { ...cached, source, target, sourceText: text, status: statusFor(cached) };
 
   const builtin = force ? '' : getBuiltin(text, source, target);

@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+
+export async function runFolderChecks({page, db, generationCalls, temporary}) {
+  await page.emulateMedia({reducedMotion:'reduce'}); await page.setViewportSize({width:390,height:844});
+  const ready=()=>page.waitForFunction(()=>document.querySelector('#appView')?.getAttribute('aria-busy')==='false');
+  const call=async(url,method='GET',body)=>{
+    const result=await page.evaluate(async({url,method,body})=>{const r=await fetch(url,{method,headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});return {status:r.status,data:await r.json()};},{url,method,body});
+    assert.equal(result.status,200,JSON.stringify(result.data));return result.data;
+  };
+  const open=()=>page.locator('[data-tab="gallery"]').click();
+  const select=id=>page.locator('#galleryFolderSelect').selectOption(id);
+  const cards=()=>page.locator('.gallery-card[data-gallery-id]');
+  const waitCount=n=>page.waitForFunction(n=>document.querySelectorAll('.gallery-card[data-gallery-id]').length===n,n);
+  const membership=id=>db.prepare('SELECT folder_id FROM gallery_folder_members WHERE image_id=? ORDER BY folder_id').all(id).map(x=>x.folder_id);
+  const list=folder=>call(`/api/images?folder=${folder}&q=synthetic&limit=30&cursor=`);
+  const relay=await call('/api/providers/relays','POST',{name:'Folder fixture',apiUrl:'https://relay.example.test/v1/generate',key:'synthetic-folder-key'});
+  await page.reload();await ready();await open();
+  assert.deepEqual(await page.locator('#galleryFolderSelect option').allTextContents(),['全部','唯美','涩涩','未分类']);
+  await page.locator('#galleryFolderManage').click();
+  await page.getByRole('button',{name:'＋ 新建文件夹'}).click();
+  await page.locator('#confirmSheetInput').fill('风景');await page.locator('[data-confirm-accept]').click();
+  await page.locator('.gallery-folder-row').filter({hasText:'风景'}).waitFor();
+  await page.locator('.gallery-folder-dialog').getByRole('button',{name:'关闭',exact:true}).click();
+  const custom=(await call('/api/gallery/folders')).folders.find(x=>x.name==='风景').id;
+  await select('default-art');
+  await page.locator('[data-tab="editor"]').click();
+  await page.locator('#openSettingsButton').click();await page.locator('#generationProvider').selectOption(relay.providerId);await page.locator('#closeSettingsButton').click();
+  const input=page.locator('[data-tag-input="misc"]');if(!await input.isVisible())await page.locator('[data-section-add="misc"]').click();await input.fill('synthetic fixture');await input.press('Enter');
+  await call('/api/jobs/pause','POST');
+  await page.locator('#batchCount').selectOption('2',{force:true});await page.locator('#floatingGenerateButton').click();
+  await page.waitForFunction(()=>document.querySelector('#floatingGenerateButton').disabled===false);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM gallery_job_folders WHERE folder_id='default-art'").get().n,2);
+  await open();await select(custom);await page.reload();await ready();await open();
+  assert.equal(await page.locator('#galleryFolderSelect').inputValue(),custom,'folder survives relaunch');
+  await call('/api/jobs/resume','POST');
+  const deadline=Date.now()+15000;while(db.prepare('SELECT COUNT(*) AS n FROM images').get().n<2&&Date.now()<deadline)await new Promise(r=>setTimeout(r,100));
+  const ids=db.prepare('SELECT id FROM images ORDER BY created_at DESC,id DESC').all().map(x=>x.id);
+  assert.equal(ids.length,2);assert.equal(generationCalls.length,2);assert.ok(ids.every(id=>membership(id).join()==='default-art'));
+  assert.ok(generationCalls.every(call=>!JSON.stringify(call.payload).includes('default-art')),'folder information is local only');
+  assert.equal(await cards().count(),0,'completion does not inject images into another folder');
+  await select('default-art');await waitCount(2);
+  await page.locator('#gallerySelectToggle').click();await page.locator('#gallerySelectAll').click();await page.locator('#galleryOrganizeSelected').click();
+  await page.locator('.gallery-folder-check input').first().waitFor();
+  await page.locator(`.gallery-folder-check input[value="${custom}"]`).check();
+  await page.getByRole('button',{name:'添加到所选',exact:true}).click();await page.locator('.gallery-folder-dialog').waitFor({state:'detached'});
+  assert.ok(ids.every(id=>membership(id).includes('default-art')&&membership(id).includes(custom)));
+  await page.locator('#galleryExitSelection').click();await select(custom);await waitCount(2);
+  assert.equal((await list(custom)).total,2);assert.equal((await list('all')).total,2);assert.equal((await list('unclassified')).total,0);
+  await cards().first().locator('img').click();await page.locator('#dialogOrganize').click();
+  await page.getByRole('button',{name:'移至未分类',exact:true}).click();await page.locator('.gallery-folder-dialog').waitFor({state:'detached'});await waitCount(1);
+  const moved=ids.find(id=>membership(id).length===0), remaining=ids.find(id=>id!==moved);assert.ok(moved);
+  await call('/api/images/batch-delete','POST',{ids:[remaining]});await call('/api/images/trash/restore','POST',{ids:[remaining]});assert.ok(membership(remaining).includes(custom)&&membership(remaining).includes('default-art'));
+  await select('all');await waitCount(2);await select(custom);await waitCount(1);
+  await page.locator('#galleryFolderManage').click();await page.locator('.gallery-folder-row').filter({hasText:'风景'}).getByRole('button',{name:'改名'}).click();
+  await page.locator('#confirmSheetInput').fill('风景二');await page.locator('[data-confirm-accept]').click();await page.locator('.gallery-folder-row').filter({hasText:'风景二'}).waitFor();
+  assert.equal(await page.locator('#galleryFolderSelect').inputValue(),custom);
+  await page.locator('.gallery-folder-row').filter({hasText:'风景二'}).getByRole('button',{name:'删除'}).click();await page.locator('[data-confirm-accept]').click();
+  await page.waitForFunction(id=>!Array.from(document.querySelector('#galleryFolderSelect').options).some(x=>x.value===id),custom);
+  await page.locator('.gallery-folder-dialog').getByRole('button',{name:'关闭',exact:true}).click();
+  assert.equal(await page.locator('#galleryFolderSelect').inputValue(),'all');assert.deepEqual(membership(remaining),['default-art']);
+  await call('/api/gallery/folders/default-art','DELETE');await page.reload();await ready();await open();
+  assert.deepEqual(await page.locator('#galleryFolderSelect option').allTextContents(),['全部','涩涩','未分类']);await select('unclassified');await waitCount(2);
+  for(const width of [360,390,430]){await page.setViewportSize({width,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);}
+  await page.screenshot({path:path.join(temporary,'gallery-folders.png')});
+  console.log('PASS default creation, custom folder/rename/delete, relaunch, actual queued batch destination, multi-folder assignment, unclassification, search, trash and no media duplication');
+}

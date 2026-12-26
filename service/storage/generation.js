@@ -9,6 +9,7 @@ export function createGenerationStore(db, transaction) {
         const insert = db.prepare(`INSERT INTO jobs(id,batch_id,position,status,request_json,seed,attempts,initiated_at,created_at) VALUES (?,?,?,?,?,?,?,?,?)`);
         for (const row of rows) {
           yield insert.run(row.id, row.batchId, row.position, 'pending', row.json, row.seed, 0, row.now, row.now + row.position - 1);
+          if (row.folderId) yield db.prepare('INSERT INTO gallery_job_folders(job_id,folder_id) SELECT ?,id FROM gallery_folders WHERE id=?').run(row.id, row.folderId);
           yield appendJobLog(row.id, 'info', 'queued', `已加入队列 · Seed ${row.seed}`);
         }
       });

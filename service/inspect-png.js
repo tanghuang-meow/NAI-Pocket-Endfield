@@ -1,11 +1,12 @@
 import { normalizeNovelAiMetadata, metadataValue } from '../public/png-metadata.js';
 import { redactPersistedApiPayload } from '../public/persistence-utils.js';
+import { readOtherMetadata } from '../public/selective-import.js';
 // Reads PNG, WebP and JPEG (extractStandardImageMetadata); hosts without it fall back to PNG only.
 // extractStealthMetadata(buffer, width, height, format) decodes the pixels for the alpha-LSB record.
 export function createPngInspector({ extractStandardImageMetadata, extractStandardPngMetadata, extractStealthMetadata }) {
 const asString = value => typeof value === 'string' ? value : '';
 const FORMAT_LABEL = { png: 'PNG', webp: 'WebP', jpeg: 'JPEG' };
-async function inspectNovelAiPng(buffer) {
+async function inspectNovelAiPng(buffer, { rawVibeMetadata = false, alternateFormats = false } = {}) {
   const standard = extractStandardImageMetadata ? extractStandardImageMetadata(buffer) : { ...extractStandardPngMetadata(buffer), format: 'png' };
   const format = standard.format || 'png';
   let metadata = standard.metadata;
@@ -13,6 +14,13 @@ async function inspectNovelAiPng(buffer) {
   let stealthFound = false;
   const commentValue = metadataValue(metadata, 'Comment', 'parameters', 'rawParameters');
   const softwareValue = asString(metadataValue(metadata, 'Software'));
+  const alternate=alternateFormats&&!softwareValue.toLowerCase().includes('novelai')?readOtherMetadata(metadata):null;
+  if(alternate)return {
+    metadataSource,software:alternate.format,width:standard.width,height:standard.height,modelDetected:false,
+    prompt:alternate.prompt,negativePrompt:alternate.negativePrompt,seed:alternate.seed,params:alternate.params,
+    alternate:{...alternate,raw:redactPersistedApiPayload(alternate.raw)},
+    rawParameters:redactPersistedApiPayload(alternate.raw),warnings:[alternate.warning||'可导入已记录的通用参数；SD 模型、采样器及权重语法不会自动转换。']
+  };
   const standardHasUsefulData = Boolean(
     commentValue
     || metadataValue(metadata, 'Description', 'prompt')
@@ -48,6 +56,9 @@ async function inspectNovelAiPng(buffer) {
   }
 
   const normalized = normalizeNovelAiMetadata(metadata, { width: standard.width, height: standard.height });
+  // Internal-only branch for the local material importer; never exposed by the
+  // ordinary /api/inspect-image response.
+  if (rawVibeMetadata) return { normalized, metadata };
   // The embedded source/mask (when a third-party exporter really included
   // them) is returned once through the dedicated semantic fields. Do not also
   // echo the potentially multi-megabyte Base64 strings in metadata and

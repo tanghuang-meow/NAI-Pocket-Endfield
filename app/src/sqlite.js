@@ -4,13 +4,18 @@ import { IMAGE_SEARCH_SCHEMA } from '../../service/storage/image-search.js';
 import { ARTIST_DANBOORU_STATS_SCHEMA } from '../../service/storage/artist-danbooru-stats.js';
 import { runSteps } from '../../service/port-flow.js';
 
-export async function openDatabase() {
+export async function openDatabase({ onStep = async () => {} } = {}) {
   const sqlite = new SQLiteConnection(CapacitorSQLite);
+  await onStep('建立数据库连接');
   const connection = await sqlite.createConnection('nai-pocket', false, 'no-encryption', 1, false);
+  await onStep('打开数据库文件');
   await connection.open();
+  await onStep('初始化与升级数据库结构');
   await connection.execute(APP_SCHEMA);
+  await onStep('初始化画师资料表');
   await connection.execute(ARTIST_DANBOORU_STATS_SCHEMA);
   // The gallery store falls back to scanning images if this ever fails on a device.
+  await onStep('准备图库搜索索引');
   try { await connection.execute(IMAGE_SEARCH_SCHEMA); } catch {}
   let tail = Promise.resolve();
   const serial = work => {

@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import { classifyBootError, failureSummary, formatBootDiagnostics } from '../src/startup-diagnostics.js';
+
+const step = '打开本机数据库';
+const error = new Error('Execute: incomplete input (code 1 SQLITE_ERROR) while compiling: synthetic-private-query Bearer synthetic-key');
+const report = classifyBootError(error, { step });
+assert.equal(report.code, 'SQL_INCOMPLETE');
+assert.match(report.evidence, /incomplete input.*SQLITE_ERROR.*code 1/);
+assert.doesNotMatch(JSON.stringify(report), /synthetic|Bearer/);
+assert.equal(classifyBootError(new Error('database or disk is full'), { step }).code, 'STORAGE_FULL');
+assert.equal(classifyBootError(new Error('database disk image is malformed'), { step }).code, 'SQLITE_CORRUPT');
+assert.equal(classifyBootError(new Error('database is locked'), { step }).code, 'DB_LOCKED');
+assert.equal(classifyBootError(new SyntaxError('syntax error in private text'), { step: '读取账号与通道' }).code, 'UNKNOWN');
+assert.equal(classifyBootError(new TypeError('Cannot read properties of undefined (reading secret)')).code, 'JS_NULL');
+assert.doesNotMatch(JSON.stringify(classifyBootError(new Error('private_path; synthetic_key; SQLITE_SECRET'))), /private_path|synthetic_key|SQLITE_SECRET/);
+const interrupted = { type: 'interrupted', step, operation: '打开数据库文件', startedAt: 10, detectedAt: 20 };
+assert.match(failureSummary(interrupted), /没有收到具体错误/);
+assert.doesNotMatch(failureSummary({type:'renderer',detail:'didCrash=false priorityAtExit=2'}), /内存不足/);
+const previous = { version:'0.7.10-endfield.10', previous:{done:true,step:'载入编辑器',version:'0.7.10-endfield.10',startedAt:999}, lastFailure:{...report,type:'error',step,operation:'初始化与升级数据库结构',startedAt:10,at:1010,durationMs:1000,operationDurationMs:600}, device:{freeBytes:2*1024**3} };
+const text=formatBootDiagnostics({version:previous.version,record:previous});
+assert.match(text,/本机可用空间：2.0 GB/);assert.match(text,/初始化与升级数据库结构/);assert.match(text,/1.0 秒 · 当前操作 0.6 秒/);assert.match(text,/incomplete input/);
+assert.doesNotMatch(text,/synthetic|Bearer/);
+assert.match(formatBootDiagnostics({version:'test',record:{lastFailure:interrupted}}),/未知（未收到结束时间）/);
+console.log('PASS diagnostic classification, exact known technical evidence, private-data exclusion, known/unknown cause and duration reporting');

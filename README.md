@@ -2,7 +2,7 @@
 
 基于 [MayRain-Meow / NAI-Pocket](https://github.com/MayRain-Meow/NAI-Pocket) 的独立修改版：Endfield 风格、日常交互修复，以及能把标签导入指定分区的 Danbooru 画廊。
 
-**[下载 0.7.10-endfield.6 安装包与完整源码](https://github.com/tanghuang-meow/NAI-Pocket-Endfield/releases/tag/0.7.10-endfield.6)** · [原项目](https://github.com/MayRain-Meow/NAI-Pocket) · [上游 PR #3](https://github.com/MayRain-Meow/NAI-Pocket/pull/3) · [安装与构建](EXPERIENCE.md) · [画廊使用说明](DANBOORU.md)
+**[下载最新正式版安装包与完整源码](https://github.com/tanghuang-meow/NAI-Pocket-Endfield/releases/latest)** · [原项目](https://github.com/MayRain-Meow/NAI-Pocket) · [上游 PR #3](https://github.com/MayRain-Meow/NAI-Pocket/pull/3) · [安装与构建](EXPERIENCE.md) · [画廊使用说明](DANBOORU.md)
 
 > 此仓库是独立公开的个人修改版发布仓库，不是官方发布。上游作者尚未合并相关 PR；喜欢原版或需要原项目后续更新，请优先关注原项目。
 
@@ -25,13 +25,50 @@
 
 ## 安装
 
-版本 **0.7.10-endfield.6**，versionCode **38**。Android 7.0 及以上 ARM 手机。
-从本仓库 Releases 下载 `NAI-Pocket-Endfield-0.7.10-endfield.6.apk`。
+此源码包对应 **0.7.10-endfield.14**，versionCode **46**。适用于 Android 7.0 及以上的 ARM 手机。
+安装包名为 `NAI-Pocket-Endfield-0.7.10-endfield.14.apk`。GitHub Releases 提供已公开的版本。
 
 - 已装此前 Endfield 独立版：直接覆盖安装，**不要先卸载**；包名和签名沿用。
 - 已装作者原版：可以并存，独立版使用自己的数据目录；不会自动迁移原版账号或图库。
 - 当前独立包统一使用 Endfield 主题；原作者界面保留在普通构建中。
 - 独立版关闭原项目的自动更新检查，请在本仓库查看新版本。
+
+## .11 至 .14 更新
+
+- 编辑器可切换工作区、恢复历史，收藏 Vibe 和角色参考图，按需导入图片参数。进入「更多 → 方案 → 本地备份」可选择导出或恢复 ZIP。
+- 图库支持两图对比、多条件筛选和查看关联任务。筛选模型后想查看新作品，点「载入新图」即可保留当前筛选。
+- 画廊支持跳页、离线收藏图片和分类收藏标签。法典可以在当前范围内随机浏览或收藏条目。
+- 「设置 → 本机存储」可按类别勾选要清理的缓存。法典离线缓存默认保留。
+
+[累计更新说明](RELEASE-0.7.10-endfield.14.md) · [分版日志](CHANGELOG.md) · [素材与对比](docs/endfield/CREATION-TOOLS.md) · [工作区与备份](docs/endfield/STAGE-2-CHECKPOINT.md)
+
+## .10 启动修复
+
+修复 `.9` 图库文件夹建表语句在 Android SQLite 插件中的兼容问题。可直接覆盖升级，无需清除应用数据。详见[本地修复说明](RELEASE-0.7.10-endfield.10.md)。
+
+## .9 图库整理、余额与画廊搜索
+
+- 图库新增文件夹，支持创建、重命名、删除、批量移动和多重归类；记住上次查看的文件夹，新图按入队时的选项归类。
+- 打开问号自动查询当前生成通道余额，支持刷新。
+- 画廊详情支持独立选择原始标签，追加到搜索栏或替换搜索词。
+
+[本地更新说明](RELEASE-0.7.10-endfield.9.md)。
+
+## .8 提示词同步修复
+
+卡片、文本和实际生成使用同一份提示词。画廊和法典导入、删空卡片或直接改文本后不再需要点「自动分类」。如遇旧版草稿冲突，请按 [本地更新说明](RELEASE-0.7.10-endfield.8.md) 选择要保留的内容。
+
+## .7 体验优化
+
+- 画廊搜索词保存在本机，关闭再打开仍可继续搜索；清空也会记住。
+- 图片详情标签采用柔和类别色，英文与中文释义提高对比度；勾号和边线表示已选中，虚线表示不可选。确认框适配四套主题。
+- 标签默认导入角色1的正向区域；没有角色时默认全局「其他」。仍可手动切换目的地。
+- 底栏与编辑生成控制台更紧凑，生成按钮统一为「抽1张」「抽4张」等数字文案。
+- 普通操作提示缩小、只保留最新一条；连续移入回收站合并为一条计数提示，撤销恢复对应的全部图片。
+- 修复关闭图片预览后列表删除可能重新弹出下一张的问题，隔离过期详情请求；保留预览内删除后的顺延行为。
+- 编辑器「⋯」新增「查看账户余额」。官方 Anlas、RBQ 剩余张数和自定义中转的点数分别显示。Aurora HTTPS 地址自动识别，同站兼容接口可在中转设置中选择；未支持的中转仍可生成。
+
+[本轮修改说明](RELEASE-0.7.10-endfield.7.md)。
 
 ## .6 小更新
 

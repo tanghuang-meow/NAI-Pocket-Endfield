@@ -1,4 +1,5 @@
 import { normalizeArtistPreference } from './artist-browser.js';
+import { defaultInspirationTarget, inspirationContentKey, inspirationTags, INSPIRATION_TARGETS, naturalInspiration } from '../public/inspiration-state.js';
 
 function safeJson(value, fallback = {}) {
   try { return JSON.parse(value); } catch { return fallback; }
@@ -15,11 +16,45 @@ function fail(status, message) {
   throw new SchemesServiceError(status, message);
 }
 
+const cleanField=(value,limit,label,{required=false}={})=>{
+  if(value!=null&&typeof value!=='string')fail(400,`${label}格式无效。`);
+  const text=String(value??'').trim();
+  if((required&&!text)||text.length>limit)fail(400,`${label}需为 ${required?1:0}–${limit} 字符。`);
+  return text;
+};
+function inspirationRow(row){
+  let tags=[];
+  try {tags=inspirationTags(JSON.parse(row.tags_json));}catch {/* legacy invalid content remains editable */}
+  const kind=row.content_kind==='text'&&tags.length===1?'text':'tags';
+  const target=INSPIRATION_TARGETS.includes(row.target)?row.target:defaultInspirationTarget(row.category);
+  return {id:row.id,name:row.name,category:row.category,kind,target,tags,text:kind==='text'?tags[0].text:'',
+    note:row.note||'',favorite:Boolean(row.favorite),previewAssetId:row.preview_asset_id||null,
+    previewUrl:row.preview_asset_id?`/api/assets/${encodeURIComponent(row.preview_asset_id)}/original`:null,
+    createdAt:row.created_at,updatedAt:row.updated_at};
+}
+async function normalizeInspiration(body){
+  if(!body||typeof body!=='object'||Array.isArray(body))fail(400,'灵感数据无效。');
+  const name=cleanField(body.name,100,'名称',{required:true}),category=cleanField(body.category??'其他',50,'分类',{required:true}),note=cleanField(body.note,2000,'备注');
+  const kind=body.kind??'tags';
+  if(!['tags','text'].includes(kind))fail(400,'灵感类型无效。');
+  let target=body.target??defaultInspirationTarget(category);
+  target=typeof target==='string'?target.replace(/^character:.+:(prompt|uc)$/,'character:$1'):target;
+  if(!INSPIRATION_TARGETS.includes(target))fail(400,'默认目标分区无效。');
+  if(Object.hasOwn(body,'favorite')&&typeof body.favorite!=='boolean')fail(400,'收藏状态无效。');
+  const previewAssetId=body.previewAssetId??null;
+  if(previewAssetId!==null&&(typeof previewAssetId!=='string'||!(/^[0-9a-f-]{16,80}$/i.test(previewAssetId))))fail(400,'预览图片引用无效。');
+  let tags;
+  try{tags=kind==='text'?naturalInspiration(body.text):inspirationTags(body.tags);}catch(error){fail(400,error.message);}
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(inspirationContentKey(kind,target,tags)));
+  const contentKey=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+  return {name,category,note,kind,target,tags,contentKey,favorite:body.favorite===true,previewAssetId};
+}
 
 // Store methods may return values or promises. Atomic commands own their entire
 // read/write sequence; clock.now and ids.next are called only when needed.
 export function createSchemesService({ store, clock, ids, sanitizeState, includeArtistPreferences = false }) {
   const writePorts = { now: () => clock.now(), nextId: () => ids.next() };
+  let lastInspirationOperation=null;
   return {
     async listSchemes() {
       const rows = await store.listSchemes();
@@ -93,6 +128,37 @@ export function createSchemesService({ store, clock, ids, sanitizeState, include
     async deleteSnippet(id) {
       if (!await store.deleteSnippet(id)) fail(404, '片段不存在。');
       return { ok: true };
+    },
+
+    async listInspirations(query={}){
+      const bound=(value,fallback,max)=>Math.min(max,Math.max(0,Number.isFinite(Number(value))?Math.floor(Number(value)):fallback));
+      const result=await store.listInspirations({query:cleanField(query.q,200,'搜索词'),category:cleanField(query.category,50,'分类'),
+        favoriteOnly:query.favorite==='1',sort:['recent','oldest','name'].includes(query.sort)?query.sort:'recent',
+        limit:Math.max(1,bound(query.limit??40,40,60)),offset:bound(query.offset,0,100000)});
+      return {total:result.total,categories:result.categories,items:result.rows.map(inspirationRow)};
+    },
+
+    async saveInspiration(body){return store.saveInspiration(await normalizeInspiration(body),writePorts);},
+    async updateInspiration(id,body){return store.updateInspiration(String(id),await normalizeInspiration(body),writePorts);},
+    async manageInspirations(body){
+      if(!body||!Array.isArray(body.ids)||!body.ids.length||body.ids.length>100||
+        body.ids.some(id=>typeof id!=='string'||!id||id.length>100))fail(400,'请选择 1–100 条灵感。');
+      const ids=[...new Set(body.ids)],action=body.action;
+      if(!['favorite','category','delete'].includes(action))fail(400,'未知的批量操作。');
+      let value=null;
+      if(action==='category')value=cleanField(body.value,50,'分类',{required:true});
+      if(action==='favorite'){if(typeof body.value!=='boolean')fail(400,'收藏状态无效。');value=body.value;}
+      const {count,before,after}=await store.manageInspirations({ids,action,value},writePorts);
+      const undoId=writePorts.nextId();
+      lastInspirationOperation={undoId,before,after};
+      return {ok:true,count,undoId};
+    },
+    async undoInspirations(body){
+      const entry=lastInspirationOperation;
+      if(!entry||body?.undoId!==entry.undoId)fail(409,'只能撤销本次打开应用后的最近一次批量整理。');
+      const result=await store.undoInspirations(entry);
+      if(lastInspirationOperation===entry)lastInspirationOperation=null;
+      return result;
     },
 
     async exportBackup() {

@@ -1,5 +1,6 @@
 // Site tags retain their identity until the user explicitly formats an import.
 export const BOORU_CATEGORIES = ['artist', 'copyright', 'character', 'general', 'meta'];
+export const BOORU_MAX_PAGE = 1000;
 export const BOORU_LABELS = { artist: '画师', copyright: '作品', character: '角色', general: '通用', meta: '元信息' };
 export const BOORU_DEFAULTS = Object.freeze({
   timeout: 30, cacheMiB: 32, blacklist: [], outputFilter: [],
@@ -26,6 +27,17 @@ export function matchesBooruRule(tag, rules) {
     while (pattern[j] === '*') j++;
     return j === pattern.length;
   });
+}
+// Search terms retain the site's original spelling; do not apply prompt output formatting.
+export function mergeBooruSearch(query, rawTags, replace = false) {
+  const existing = replace ? [] : (/[，,]/.test(query) ? query.split(/[,，]+/).map(x => x.trim().replace(/\s+/g, '_')) : query.trim().split(/\s+/));
+  const terms = [], seen = new Set();
+  for (const raw of [...existing, ...rawTags]) {
+    const token = String(raw).trim();
+    if (!token || seen.has(token.toLowerCase())) continue;
+    seen.add(token.toLowerCase()); terms.push(token);
+  }
+  return terms.join(' ');
 }
 export function booruSelection(post, selected, settings) {
   const seen = new Set(), output = [], rules = [...settings.blacklist, ...settings.outputFilter];

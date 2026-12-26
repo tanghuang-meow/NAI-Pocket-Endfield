@@ -7,6 +7,18 @@ const OFFICIAL_ENV_ACCOUNT_ID = 'env';
 const MAX_OFFICIAL_ACCOUNTS = 30;
 const RELAYS_STATE_KEY = 'provider_relays_v1';
 const MAX_RELAYS = 20;
+const POINTS_ORIGIN = 'https://love.auroralove.cc';
+const balanceModes = new Set(['auto', 'points', 'none']);
+function relayBalanceMode(value) { return balanceModes.has(value) ? value : 'auto'; }
+function relayBalanceEndpoint(record) {
+  const mode = relayBalanceMode(record.balanceMode);
+  if (mode === 'none') return null;
+  try {
+    const url = new URL(record.apiUrl);
+    if (url.protocol !== 'https:' || (mode === 'auto' && url.origin !== POINTS_ORIGIN)) return null;
+    return new URL('/api/points', url.origin).href;
+  } catch { return null; }
+}
 const RELAY_PREFIX = 'relay:';
 
 // allowCustomRelays: user-entered relay addresses are fetched by whoever runs this service.
@@ -78,6 +90,7 @@ function storedRelays() {
     name: sanitizeAccountName(item.name, '第三方中转'),
     apiUrl: String(item.apiUrl || ''),
     allowInsecureHttp: item.allowInsecureHttp === true,
+    balanceMode: relayBalanceMode(item.balanceMode),
     encryptedKey: String(item.encryptedKey || ''),
     createdAt: Math.max(0, Number(item.createdAt || 0)),
     updatedAt: Math.max(0, Number(item.updatedAt || 0))
@@ -92,7 +105,7 @@ function relayRecord(providerId) {
 }
 
 // Create (no id) or update a relay. On update an empty key keeps the stored one.
-function saveRelay({ id = '', name, apiUrl, key, allowInsecureHttp = false } = {}) {
+function saveRelay({ id = '', name, apiUrl, key, allowInsecureHttp = false, balanceMode } = {}) {
   if (!allowCustomRelays) throw relayError('此版本暂不支持自定义中转。', 403);
   const records = storedRelays();
   const url = validateRelayUrl(apiUrl, allowInsecureHttp);
@@ -104,13 +117,14 @@ function saveRelay({ id = '', name, apiUrl, key, allowInsecureHttp = false } = {
     record.name = sanitizeAccountName(name, record.name);
     record.apiUrl = url;
     record.allowInsecureHttp = allowInsecureHttp === true;
+    if (balanceMode !== undefined) record.balanceMode = relayBalanceMode(balanceMode);
     if (String(key || '').trim()) record.encryptedKey = encryptToken(validateRelayKey(key));
     record.updatedAt = now;
     setAppState(RELAYS_STATE_KEY, JSON.stringify(records));
     return { providerId: `${RELAY_PREFIX}${record.id}`, providers: providerStatus() };
   }
   if (records.length >= MAX_RELAYS) throw relayError(`最多保存 ${MAX_RELAYS} 个第三方中转。`);
-  const record = { id: ids.next(), name: sanitizeAccountName(name, `中转 ${records.length + 1}`), apiUrl: url, allowInsecureHttp: allowInsecureHttp === true, encryptedKey: encryptToken(validateRelayKey(key)), createdAt: now, updatedAt: now };
+  const record = { id: ids.next(), name: sanitizeAccountName(name, `中转 ${records.length + 1}`), apiUrl: url, allowInsecureHttp: allowInsecureHttp === true, balanceMode: relayBalanceMode(balanceMode), encryptedKey: encryptToken(validateRelayKey(key)), createdAt: now, updatedAt: now };
   records.push(record);
   setAppState(RELAYS_STATE_KEY, JSON.stringify(records));
   return { providerId: `${RELAY_PREFIX}${record.id}`, providers: providerStatus() };
@@ -128,7 +142,7 @@ function publicRelay(record) {
   catch (cause) { error = String(cause?.message || cause); }
   let host = '';
   try { host = new URL(record.apiUrl).host; } catch {}
-  return { id: `${RELAY_PREFIX}${record.id}`, name: record.name, label: record.name, endpoint: record.apiUrl, allowInsecureHttp: record.allowInsecureHttp === true, host, configured: Boolean(hint), tokenHint: hint, error };
+  return { id: `${RELAY_PREFIX}${record.id}`, name: record.name, label: record.name, endpoint: record.apiUrl, allowInsecureHttp: record.allowInsecureHttp === true, host, configured: Boolean(hint), tokenHint: hint, error, balanceMode: relayBalanceMode(record.balanceMode), balanceSupported: Boolean(relayBalanceEndpoint(record)) };
 }
 
 function validateOfficialToken(raw) {
@@ -405,6 +419,23 @@ async function getRbqAccountStatus(options = {}) {
   return normalizeRbqAccount(payload);
 }
 
+// Balance is optional and independent of generation. Never query another origin or follow redirects.
+async function getRelayBalance(providerId) {
+  const record = relayRecord(providerId);
+  const endpoint = relayBalanceEndpoint(record);
+  if (!endpoint) return { supported: false };
+  const token = validateRelayKey(decryptToken(record.encryptedKey));
+  let response;
+  try {
+    response = await http.fetch(endpoint, { method: 'GET', headers: { Accept: 'application/json', Authorization: `Bearer ${token}` }, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(12000) });
+  } catch { throw relayError('点数查询失败，请检查中转网络后重试。', 502); }
+  if (!response.ok) throw relayError(response.status === 401 || response.status === 403 ? '中转密钥无效或无查询权限。' : `点数查询失败（HTTP ${response.status}）。`, 502);
+  let data;
+  try { data = await response.json(); } catch { throw relayError('中转没有返回有效的点数数据。', 502); }
+  if (typeof data?.points !== 'number' || !Number.isFinite(data.points) || data.points < 0) throw relayError('中转没有返回有效的点数数据。', 502);
+  return { supported: true, amount: data.points, unit: '点', fetchedAt: clock.now() };
+}
+
 function tokenHint(token) {
   if (!token) return '';
   if (token.length <= 10) return `${token.slice(0, 2)}…${token.slice(-2)}`;
@@ -508,5 +539,5 @@ function generationProvider(providerId, officialAccountId = '') {
   };
 }
 
-return { getRbqToken, saveRbqToken, deleteRbqToken, saveRelay, deleteRelay, saveOfficialToken, updateOfficialToken, resetOfficialEnvOverride, setDefaultOfficialAccount, deleteOfficialToken, resolveOfficialAccount, normalizeRbqAccount, getRbqAccountStatus, providerStatus, generationProvider };
+return { getRbqToken, saveRbqToken, deleteRbqToken, saveRelay, deleteRelay, saveOfficialToken, updateOfficialToken, resetOfficialEnvOverride, setDefaultOfficialAccount, deleteOfficialToken, resolveOfficialAccount, normalizeRbqAccount, getRbqAccountStatus, getRelayBalance, providerStatus, generationProvider };
 }

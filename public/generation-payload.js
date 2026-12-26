@@ -11,6 +11,7 @@ import { DIRECTOR_TOOL_TYPES, filterAdvancedOverrides } from './parameter-semant
 import { DEFAULT_GENERATION_MODEL, DEFAULT_GENERATION_PARAMS, DEFAULT_ENHANCE_UPSCALE_FACTOR } from './generation-state.js?v=1.9.48';
 import { characterLimitForModel, isV5GenerationModel, supportsPreciseReference, preciseReferenceTypeFor, preciseReferenceWhileInpainting, preciseStrengthMax, supportsReferenceFidelity, PRECISE_REFERENCE_TYPES, supportsVibeTransfer, supportsCharacterPrompt, V5_CHARACTER_LIMIT } from './model-utils.js?v=1.9.48';
 import { composeNegative, composePrompt, MEDIUM_EFFORT, normalizeUcPreset, usesMediumEffort } from './nai-presets.js?v=1.9.48';
+import { validVibeKey } from './vibe-format.js';
 
 const settings = {
   v5FullModel: 'nai-diffusion-5-full',
@@ -178,9 +179,11 @@ function sanitizePreciseReference(item) {
 
 function sanitizeVibeReference(item) {
   const image = sanitizeImageRef(item?.image);
-  if (!image) return null;
+  const vibeKey = validVibeKey(item?.vibeKey) ? item.vibeKey : undefined;
+  if (!image && !vibeKey) return null;
   return {
     image,
+    ...(vibeKey ? {vibeKey} : {}),
     strength: number(item?.strength, 0.6, 0, 1),
     informationExtracted: number(item?.informationExtracted, 1, 0, 1)
   };
@@ -533,6 +536,7 @@ export function sanitizeGenerationState(raw, { allowMissingMedia = false } = {})
     promptOrderMode: raw?.promptOrderMode === 'original' ? 'original' : 'grouped',
     prompt,
     previewPrompt,
+    ...(raw?.promptSyncVersion === 1 ? { promptSyncVersion: 1 } : {}),
     negativePrompt,
     model,
     params: {

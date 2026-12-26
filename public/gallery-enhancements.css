@@ -1,4 +1,12 @@
 /* Shared gallery controls; compatible with both the original and trial skin. */
+#galleryAdvancedFilters { min-height:40px; white-space:nowrap; }
+#galleryModelFilter { min-width:0; width:auto; min-height:40px; max-width:100%; flex:0 1 auto; font-size:13px; }
+#galleryTrashDaysField:not(.hidden) { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+#galleryTrashDays { width:auto; min-height:44px; }
+#loadEarlierGallery { margin:8px 0; min-height:44px; }
+.native-mode #galleryGrid { overflow-anchor:none; }
+dialog[data-gallery-job] .meta-row code { overflow-wrap:anywhere; }
+dialog[data-gallery-filters] .material-field { margin-bottom:8px; }
 .gallery-trash-preview { display:block; width:100%; padding:0; border:0; cursor:zoom-in; }
 .gallery-trash-preview img { display:block; width:100%; height:160px; object-fit:contain; }
 .trash-image-dialog { width:min(900px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); padding:0; background:var(--panel); color:var(--text); }
@@ -13,3 +21,22 @@
 .native-download-settings label { display:grid; gap:8px; }
 #downloadChoiceDialog .check-label { display:flex; align-items:center; gap:10px; font-size:13px; }
 #downloadChoiceDialog .check-label input { width:20px; height:20px; }
+
+/* Keep the folder switch on the result-count line, directly below the time filter. */
+#galleryTab .gallery-results-row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex:1 1 100%; grid-column:1/-1; width:100%; min-width:0; margin:6px 0 0; }
+body:not(.tag-layout-legacy) #galleryTab .gallery-results-row #galleryResultSummary { flex:1 1 auto; min-width:0; width:auto; margin:0; text-align:left; white-space:normal; }
+.gallery-folder-controls { display:flex; gap:4px; align-items:center; flex:0 1 46%; min-width:0; }
+.gallery-folder-controls[hidden] { display:none!important; }
+.gallery-folder-controls select { min-width:0; flex:1; max-width:150px; width:100%; font-size:13px; min-height:40px; }
+.gallery-folder-controls button { flex:none; min-width:40px; min-height:40px; padding:0 8px; }
+.gallery-folder-dialog { width:min(460px,calc(100vw - 24px)); max-height:min(80dvh,720px); overflow:auto; }
+.gallery-folder-dialog-header { display:flex; align-items:center; justify-content:space-between; gap:8px; border-bottom:1px solid var(--line); padding-bottom:8px; }
+.gallery-folder-dialog-header h2 { font-size:18px; margin:0; }
+.gallery-folder-dialog-body { display:grid; gap:8px; padding-top:8px; }
+.gallery-folder-row { display:flex; align-items:center; gap:6px; padding:6px 0; border-bottom:1px solid var(--line); }
+.gallery-folder-row strong { flex:1; min-width:0; overflow-wrap:anywhere; }
+.gallery-folder-row button, .gallery-folder-actions button { min-height:44px; }
+.gallery-folder-check { display:flex; align-items:center; gap:12px; min-height:46px; padding:4px 6px; border-bottom:1px solid var(--line); }
+.gallery-folder-check input { width:20px; height:20px; flex:none; }
+.gallery-folder-actions { display:flex; gap:6px; flex-wrap:wrap; padding-top:8px; }
+.gallery-folder-actions button { flex:1 1 110px; white-space:nowrap; }

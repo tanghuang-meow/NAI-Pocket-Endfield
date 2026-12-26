@@ -108,7 +108,7 @@ async function resolveGenerationMedia(state, officialToken = '', { signal, prepa
     media.vibes = [];
     for (const item of reference.vibes || []) {
       media.vibes.push({
-        image: await encodeVibeReference(item.image, state.model, item.informationExtracted, officialToken, { signal, officialAccountId: state.officialAccountId }),
+        image: await encodeVibeReference(item.image, state.model, item.informationExtracted, officialToken, { signal, officialAccountId: state.officialAccountId, vibeKey:item.vibeKey }),
         strength: item.strength,
         informationExtracted: item.informationExtracted
       });

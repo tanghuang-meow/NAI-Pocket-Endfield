@@ -577,6 +577,11 @@ body:not(.tag-layout-legacy) .sticky-settings input.param-slider { height: 22px;
 .codex-head { display: flex; align-items: center; padding: 2px 0 0; }
 .codex-r18 { color: #e98a8a; font-size: 10px; font-style: normal; font-weight: 700; }
 .codex-tools { display: flex; align-items: center; gap: 12px; padding: 0 0 6px; }
+.codex-tools > button { min-height:44px; flex:none; white-space:nowrap; padding-inline:9px; }
+.codex-detail-head .codex-save-favorite { margin-inline-start:auto; min-height:44px; flex:none; }
+.codex-detail-head .codex-save-favorite[aria-pressed="true"] { background:var(--ef-accent,var(--accent)); color:var(--ef-on-accent,#161616); }
+.codex-favorite-item .inline-actions { justify-content:flex-start; }
+@media (max-width:420px) { .codex-tools { gap:5px; } }
 .codex-tools input[type="search"] { flex: 1; min-width: 0; min-height: 38px; height: 38px; padding: 0 2px; border: 0; border-bottom: 1px solid #ffffff1a; border-radius: 0; background: none; color: var(--text); font-size: 14px; }
 .codex-tools input[type="search"]:focus { border-bottom-color: var(--accent); box-shadow: none; }
 .codex-path { display: grid; gap: 4px; margin: 0 -14px; padding: 0 14px 8px; border-bottom: 1px solid #ffffff0d; }
@@ -2632,3 +2637,14 @@ body:not(.tag-layout-legacy) .tag-editor-actions #tagEditorDelete, body:not(.tag
 .image-picker-dialog { padding: 0; border: 1px solid #47473f; border-radius: 18px; }
 body:not(.tag-layout-legacy) .nai-import-actions { grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); }
 body:not(.tag-layout-legacy) .nai-import-actions > button { padding: 0 8px; font-size: 13.5px; }
+
+.command-menu [hidden], .relay-form [hidden] { display:none !important; }
+
+/* Live balance in help header; leave the feature list unobstructed. */
+.feature-map-dialog .dialog-header > div:first-child { min-width:0; flex:1; }
+.feature-map-dialog .dialog-header > .help-balance { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:2px 6px; flex:0 1 46%; max-width:180px; min-width:0; border-left:1px solid var(--line); padding-left:8px; }
+.feature-map-dialog .help-balance[hidden] { display:none!important; }
+.help-balance .balance-provider,.help-balance .balance-detail { grid-column:1/-1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.help-balance .balance-value { min-width:0; overflow-wrap:anywhere; color:var(--text); font-size:15px; font-variant-numeric:tabular-nums; }
+.help-balance .balance-refresh { min-height:40px; padding:0 8px; font-size:12px; }
+.feature-map-dialog .dialog-header #closeFeatureMap { flex:none; }

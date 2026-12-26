@@ -1,15 +1,20 @@
 
 import { App } from '@capacitor/app';
 import { registerPlugin } from '@capacitor/core';
-import { version as appVersion } from '../package.json';
+import { version as appVersion, endfieldBuild } from '../package.json';
 import { createNativeGenerationClient } from './novelai.js';
 import { createSchemesService } from '../../service/schemes.js';
 import { createSchemesStore } from '../../service/storage/schemes.js';
+import { createWorkspacesService } from '../../service/workspaces.js';
+import { createWorkspacesStore } from '../../service/storage/workspaces.js';
 import { sanitizeGenerationState } from '../../public/generation-payload.js';
 import { openDatabase } from './sqlite.js';
 import { openProviders, PocketNative } from './providers.js';
 import { nativeFetch } from './http.js';
 import { openAssets } from './assets.js';
+import { openAssetThumbnails, openMaterials } from './materials.js';
+import { openBooruLibrary } from '../../service/storage/booru-library.js';
+import { openPortableBackup } from './portable-backup.js';
 import { openMedia } from './media.js';
 import { openQueue } from './queue.js';
 import { openReferences } from './references.js';
@@ -23,6 +28,8 @@ import { createUpdater } from './updater.js';
 import { appUpdateSection } from './update-section.js';
 import { downloadSettingsSection } from './download-settings.js';
 import { createBooruService } from './booru.js';
+import { CODEX_DISK_CACHE, DANBOORU_MEMORY_CACHE, STORAGE_CACHES } from './storage-caches.js';
+import { classifyBootError, failureSummary, formatBootDiagnostics } from './startup-diagnostics.js';
 
 document.body.classList.add('native-mode');
 // Native-only settings row, created here so the shared web markup stays unchanged.
@@ -67,13 +74,18 @@ function inviteStarLater(confirmAction) {
   } catch {}
 }
 
-// 本机存储 (0.7.5): what the app keeps on the phone and the one safe thing to clear, plus the warning that
-// uninstalling erases the gallery, schemes and accounts (a user reinstalled to fix a start-up problem).
+// Keep downloadable offline resources apart from disposable renditions.
 const STORAGE_KINDS = [
-  ['生成的图', ['originals', 'thumbnails', 'previews']], ['参考图', ['input-assets']],
-  ['画师资料与例图包', ['artist-resources']], ['例图缓存', ['artist-cache']], ['画风数据', ['style-index']], ['以图找画师模型', ['style-model']]
+  ['图库原图（含回收站）', ['originals']], ['图库缩略图', ['thumbnails']],
+  ['参考图和收藏图片', ['input-assets']], ['Vibe 编码', ['vibe-cache']], ['画师资料与例图包', ['artist-resources']],
+  ['画风数据', ['style-index']], ['以图找画师模型', ['style-model']]
 ];
 const megabytes = bytes => { const value = Math.max(0, Number(bytes) || 0); return value >= 1024 ** 3 ? `${(value / 1024 ** 3).toFixed(1)} GB` : `${(value / 1024 ** 2).toFixed(1)} MB`; };
+function cacheSize(bytes) {
+  if (bytes > 0 && bytes < 1024) return `${bytes} B`;
+  if (bytes >= 1024 && bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
+  return megabytes(bytes);
+}
 function storageSection({ request, notice }) {
   const block = document.createElement('section'); block.className = 'settings-dialog-section native-storage';
   const heading = document.createElement('div'); heading.className = 'settings-section-heading';
@@ -81,34 +93,85 @@ function storageSection({ request, notice }) {
   const title = document.createElement('h2'); title.textContent = '本机存储'; heading.append(eyebrow, title);
   const status = document.createElement('p'); status.className = 'hint'; status.setAttribute('role', 'status'); status.textContent = '打开设置时统计…';
   const list = document.createElement('div'); list.className = 'native-storage-list';
-  const clear = document.createElement('button'); clear.className = 'ghost'; clear.textContent = '清理例图缓存'; clear.dataset.storageClear = 'example-cache';
+  const choices = document.createElement('fieldset'); choices.className = 'native-storage-choices';
+  const legend = document.createElement('legend'); legend.textContent = '可清理的缓存'; choices.append(legend);
+  const options = Object.entries(STORAGE_CACHES).map(([key, text]) => {
+    const row = document.createElement('label'); row.className = 'native-storage-row native-storage-choice';
+    row.dataset.storageKind = text;
+    const control = document.createElement('input'); control.type = 'checkbox'; control.checked = key !== CODEX_DISK_CACHE;
+    control.dataset.cacheCategory = key; control.setAttribute('aria-label', text);
+    const name = document.createElement('span'); name.textContent = text;
+    if (key === CODEX_DISK_CACHE) {
+      const hint = document.createElement('small'); hint.textContent = '清理后需联网重新下载'; name.append(hint);
+    }
+    const size = document.createElement('b'); size.textContent = '—';
+    row.append(control, name, size); choices.append(row);
+    return { key, control, size };
+  });
+  const clear = document.createElement('button'); clear.type = 'button'; clear.className = 'ghost'; clear.textContent = '清理缓存'; clear.dataset.storageClear = 'cache';
   const warn = document.createElement('p'); warn.className = 'hint native-storage-warning';
-  warn.textContent = '遇到打不开、卡住或空间不够，先在这里清理例图缓存，或在下面删除、重新下载资料。不要卸载重装：卸载会清空图库、方案和账号，无法找回（相册里的原图除外）。';
-  block.append(heading, status, list, clear, warn);
-  let busy = false;
+  warn.textContent = '图库原图、收藏、Vibe 编码和账号资料会保留。遇到启动问题，可先在这里清理，避免卸载重装丢失资料。';
+  block.append(heading, status, list, choices, clear, warn);
+  let measuring = false, cleaning = false, usage;
+  const bytesFor = key => Number((key === DANBOORU_MEMORY_CACHE ? usage?.booruMemoryBytes : usage?.folders?.[key]) || 0);
+  const selected = () => options.filter(({ key, control }) => control.checked && (!usage || bytesFor(key) > 0)).map(({ key }) => key);
+  function updateControls() {
+    for (const { key, control, size } of options) {
+      control.disabled = cleaning || measuring || (usage != null && bytesFor(key) === 0);
+      size.textContent = usage ? cacheSize(bytesFor(key)) : '—';
+    }
+    clear.disabled = cleaning || measuring || !selected().length;
+  }
   async function measure(outcome = '') {
-    if (busy) return; busy = true;
+    if (measuring || cleaning) return;
+    measuring = true; updateControls();
     try {
-      const usage = await request('/api/storage/usage'), folders = usage.folders || {};
-      const known = new Set(STORAGE_KINDS.flatMap(([, names]) => names));
+      usage = await request('/api/storage/usage');
+      const folders = usage.folders || {};
+      const diskCaches = Object.keys(STORAGE_CACHES).filter(key => key !== DANBOORU_MEMORY_CACHE);
+      const known = new Set([...STORAGE_KINDS.flatMap(([, names]) => names), ...diskCaches]);
       const other = Object.entries(folders).filter(([name]) => !known.has(name)).reduce((sum, [, bytes]) => sum + Number(bytes || 0), 0) + Number(usage.databaseBytes || 0) + Number(usage.cacheBytes || 0);
       const rows = [...STORAGE_KINDS.map(([label, names]) => [label, names.reduce((sum, name) => sum + Number(folders[name] || 0), 0)]), ['任务记录、设置与其他', other]];
       list.replaceChildren(...rows.map(([label, bytes]) => { const row = document.createElement('div'); row.className = 'native-storage-row'; row.dataset.storageKind = label;
         const name = document.createElement('span'); name.textContent = label; const size = document.createElement('b'); size.textContent = megabytes(bytes); row.append(name, size); return row; }));
-      const total = rows.reduce((sum, [, bytes]) => sum + bytes, 0);
-      status.textContent = `${outcome ? `${outcome} ` : ''}本机共占用 ${megabytes(total)}，手机剩余 ${megabytes(usage.freeBytes)}。`;
-      clear.disabled = !Number(folders['artist-cache'] || 0);
-    } catch (error) { status.textContent = `本机存储读取失败：${error.message}`; }
-    finally { busy = false; }
+      const total = rows.reduce((sum, [, bytes]) => sum + bytes, 0) + diskCaches.reduce((sum, key) => sum + bytesFor(key), 0);
+      status.textContent = `${outcome ? `${outcome} ` : ''}本机共占用 ${megabytes(total)}，手机剩余 ${megabytes(usage.freeBytes)}。${usage.processPssBytes>0?` 应用进程内存约 ${megabytes(usage.processPssBytes)}（不含独立 WebView 进程）。`:''}`;
+    } catch (error) {
+      usage = null;
+      status.textContent = `${outcome ? `${outcome} ` : ''}本机存储读取失败：${error.message}`;
+    } finally { measuring = false; updateControls(); }
   }
+  choices.addEventListener('change', updateControls);
   clear.addEventListener('click', async () => {
-    clear.disabled = true;
-    try { const result = await request('/api/storage/example-cache', { method: 'DELETE' }); await measure(`已清理例图缓存 ${megabytes(result.freedBytes)}。`); }
-    catch (error) { notice(error.message); clear.disabled = false; }
+    const categories = selected();
+    if (cleaning || measuring || !categories.length) return;
+    cleaning = true; updateControls();
+    status.textContent = '正在清理缓存…';
+    let outcome = '';
+    try {
+      const result = await request('/api/storage/clear-cache', { method: 'POST', body: { categories } });
+      const entries = Object.entries(result.folders || {});
+      const bytes = entries.reduce((total, [, size]) => total + Math.max(0, size), 0);
+      const failed = entries.filter(([, size]) => size < 0).map(([key]) => STORAGE_CACHES[key]);
+      if (result.booruFailed) failed.push(STORAGE_CACHES[DANBOORU_MEMORY_CACHE]);
+      const releases = [];
+      if (entries.length) releases.push(`已释放 ${cacheSize(bytes)} 存储空间`);
+      if (categories.includes(DANBOORU_MEMORY_CACHE)) releases.push(`已清理 ${cacheSize(result.memoryBytes)} 图片内存缓存`);
+      outcome = `${releases.join('，')}。`;
+      if (failed.length) outcome += `未能清理：${failed.join('、')}。`;
+    } catch (error) {
+      outcome = `清理缓存失败：${error.message}`;
+      notice(error.message);
+    } finally {
+      cleaning = false;
+      options.find(({ key }) => key === CODEX_DISK_CACHE).control.checked = false;
+      await measure(outcome);
+    }
   });
   // Measured when 设置 opens (never at start-up): walking the folders takes a moment on a large gallery.
   const dialog = document.getElementById('settingsDialog');
   if (dialog) new MutationObserver(() => { if (dialog.open) measure(); }).observe(dialog, { attributes: true, attributeFilter: ['open'] });
+  updateControls();
   return block;
 }
 
@@ -150,39 +213,51 @@ window.addEventListener('nai-runtime-error', event => notice(event.detail));
 // Start-up watchdog (0.7.5): the launch screen never just hangs. After 15 s without the editor, say which
 // step is running and offer 继续等待 / 安全启动 / 重新打开 — never an uninstall, which erases the gallery.
 const SAFE_START_KEY = 'nai-pocket-safe-start';
+const releaseVersion = typeof __POCKET_EXPERIENCE__ !== 'undefined' && __POCKET_EXPERIENCE__ ? `${appVersion}-endfield.${endfieldBuild.revision}` : appVersion;
 let safeStart = false;
 try { safeStart = localStorage.getItem(SAFE_START_KEY) === '1'; localStorage.removeItem(SAFE_START_KEY); } catch { /* storage unavailable: a normal start */ }
-let bootStep = '打开本机数据库', bootStartedAt = Date.now(), bootWatchdog = 0;
+let bootStep = '打开本机数据库', bootOperation = '', bootStartedAt = Date.now(), bootStepAt = bootStartedAt, bootWatchdog = 0;
 // Start-up record (0.7.7): each step is written to disk (natively, so it survives a crash) before it
 // runs. A start that never reached the editor — a crash, a dead WebView, the app killed — makes the next
 // start a safe start, with a card that says where it stopped and copies the diagnostics for the author.
 let bootRecord = null;
-try { bootRecord = await PocketNative.bootBegin({ version: appVersion }); } catch { /* older shell: no record */ }
+try { bootRecord = await PocketNative.bootBegin({ version: releaseVersion }); } catch { /* older shell: no record */ }
 const lastStartFailed = Boolean(bootRecord?.previous && bootRecord.previous.done === false);
 if (lastStartFailed) safeStart = true;
-const markStep = async step => { bootStep = step; try { await PocketNative.bootMark({ step }); } catch {} };
-function bootDiagnostics() {
-  const d = bootRecord?.device || {}, gb = bytes => bytes ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : '?';
-  const when = at => at ? new Date(at).toLocaleString('zh-CN', { hour12: false }) : '?';
-  const lines = [`NAI Pocket ${appVersion} · Android ${d.android || '?'} (SDK ${d.sdk || '?'}) · ${[d.manufacturer, d.model].filter(Boolean).join(' ') || '未知机型'}`,
-    `内存：可用 ${gb(d.availableMemory)} / 共 ${gb(d.totalMemory)}${d.lowMemory ? '（系统内存紧张）' : ''} · 单应用上限 ${d.memoryClass || '?'} MB（大内存 ${d.largeMemoryClass || '?'} MB）`,
-    `WebView：${d.webView || '?'}`];
-  if (bootRecord?.previous) lines.push(`上次启动：${bootRecord.previous.version || '?'} · 停在「${bootRecord.previous.step || '?'}」 · ${when(bootRecord.previous.startedAt)} · 连续未完成 ${bootRecord.failures || 0} 次`);
-  if (bootRecord?.crash) lines.push(`崩溃记录（${bootRecord.crash.type === 'renderer' ? '页面进程退出' : '原生异常'}，${when(bootRecord.crash.at)}）：`, bootRecord.crash.detail || '');
-  return lines.join('\n');
+const markStep = async (step, operation = '') => { bootStep = step; bootOperation = operation; bootStepAt = Date.now(); try { await PocketNative.bootMark({ step, operation }); } catch {} };
+let currentBootFailure = null;
+const bootDiagnostics = () => formatBootDiagnostics({ version: releaseVersion, record: bootRecord, current: currentBootFailure });
+const button = (text, action, className = 'ghost') => Object.assign(document.createElement('button'), { type: 'button', textContent: text, onclick: action, className });
+function diagnosticCopy(label, container) {
+  const copy = button(label, async () => {
+    const text = bootDiagnostics();
+    try { await navigator.clipboard.writeText(text); copy.textContent = '已复制'; }
+    catch { const area = Object.assign(document.createElement('textarea'), { value: text, readOnly: true, className: 'native-diagnostics-copy-text' }); container.querySelector('textarea.native-diagnostics-copy-text')?.remove(); container.append(area); area.select(); copy.textContent = '请长按复制'; }
+  });
+  return copy;
+}
+function diagnosticsSection() {
+  const section = document.createElement('section'); section.className = 'settings-dialog-section native-diagnostics-section';
+  const heading = document.createElement('div'); heading.className = 'settings-section-heading'; heading.innerHTML = '<span class="workspace-eyebrow">// DIAGNOSTICS</span><h2>启动诊断</h2>';
+  const summary = document.createElement('p'); summary.className = 'hint'; summary.textContent = bootRecord?.lastFailure ? `最近一次：${failureSummary(bootRecord.lastFailure)}` : '暂无已记录的启动故障。';
+  const open = button('查看诊断', () => {
+    const dialog = document.createElement('dialog'); dialog.className = 'workspace-choice-dialog native-diagnostics-dialog';
+    const title = document.createElement('h2'); title.textContent = '启动诊断';
+    const hint = document.createElement('p'); hint.className = 'hint'; hint.textContent = '只保留最近一次故障的技术摘要。日志保存在本机，复制前可预览。';
+    const report = document.createElement('pre'); report.textContent = bootDiagnostics(); report.className = 'native-diagnostics-report';
+    const actions = document.createElement('div'); actions.className = 'dialog-actions'; actions.append(diagnosticCopy('复制诊断信息', dialog), button('关闭', () => dialog.close()));
+    dialog.append(title, hint, report, actions); dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    document.body.append(dialog); dialog.showModal();
+  });
+  section.append(heading, summary, open); return section;
 }
 function recoveredCard({ hold = false } = {}) {
   const card = document.createElement('section'); card.className = 'native-start-recovered'; card.setAttribute('role', 'status');
   const title = document.createElement('strong'); title.textContent = '上次没有正常打开，这次用安全启动打开了';
   const detail = document.createElement('p');
-  detail.textContent = `上次停在「${bootRecord.previous.step || '启动'}」${bootRecord.failures > 1 ? `，已连续 ${bootRecord.failures} 次` : ''}。这次跳过了资料整理和图库预载；图库、方案和账号都还在，请不要卸载重装。如果还是打不开，把诊断信息发给作者。`;
+  detail.textContent = `上次停在「${bootRecord.previous.step || '启动'}${bootRecord.previous.operation ? ` / ${bootRecord.previous.operation}` : ''}」${bootRecord.failures > 1 ? `，已连续 ${bootRecord.failures} 次` : ''}。${failureSummary(bootRecord.lastFailure)} 这次跳过资料整理和图库预载；请不要卸载重装。`;
   const actions = document.createElement('div'); actions.className = 'native-start-recovered-actions';
-  const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = '复制诊断信息';
-  copy.onclick = async () => {
-    const text = bootDiagnostics();
-    try { await navigator.clipboard.writeText(text); copy.textContent = '已复制'; }
-    catch { const area = document.createElement('textarea'); area.value = text; area.readOnly = true; card.append(area); area.select(); copy.textContent = '请长按复制'; }
-  };
+  const copy = diagnosticCopy('复制诊断信息', card);
   const close = document.createElement('button'); close.type = 'button'; close.className = 'is-quiet'; close.textContent = hold ? '继续启动' : '知道了';
   // Stopped twice or more in a row: the start waits here, so the diagnostics can be copied even when every
   // start dies at the same step a moment later.
@@ -199,7 +274,7 @@ const bootStuckPanel = () => {
   if (!document.body.classList.contains('native-booting') || document.querySelector('.native-startup-slow')) return;
   const panel = document.createElement('main'); panel.className = 'native-startup-error native-startup-slow';
   const title = document.createElement('h1'); title.textContent = '启动比平常慢';
-  const detail = document.createElement('p'); detail.textContent = `正在：${bootStep}（已 ${Math.round((Date.now() - bootStartedAt) / 1000)} 秒）。图库很大时第一次会慢一些。`;
+  const detail = document.createElement('p'); detail.textContent = `正在：${bootStep}${bootOperation ? ` / ${bootOperation}` : ''}（已 ${Math.round((Date.now() - bootStartedAt) / 1000)} 秒）。图库很大时第一次会慢一些。`;
   const keep = document.createElement('p'); keep.textContent = '不要卸载重装：卸载会清空图库、方案和账号，无法找回。可以先「安全启动」，进去后在 设置 → 本机存储 清理。';
   const wait = document.createElement('button'); wait.textContent = '继续等待';
   wait.onclick = () => { panel.remove(); bootWatchdog = setTimeout(bootStuckPanel, 20000); };
@@ -211,7 +286,7 @@ const bootStuckPanel = () => {
 bootStartedAt = Date.now(); bootWatchdog = setTimeout(bootStuckPanel, 15000);
 try {
   await markStep('打开本机数据库');
-  const database = await openDatabase(), http = { fetch: nativeFetch };
+  const database = await openDatabase({ onStep: operation => markStep('打开本机数据库', operation) }), http = { fetch: nativeFetch };
   await markStep('读取账号与通道');
   const providers = await openProviders(settings, http), assets = openAssets(database, settings, http, providers);
   const client = createNativeGenerationClient({ settings, assets, generationProvider: providers.generationProvider,
@@ -221,9 +296,11 @@ try {
   queue = openQueue(database, settings, providers, client, media, assets);
   const schemes = createSchemesService({ store: database.store(createSchemesStore(database.db, database.transaction)),
     clock: { now: () => Date.now() }, ids: { next: () => crypto.randomUUID() }, sanitizeState: sanitizeGenerationState, includeArtistPreferences: true });
+  const workspaces = createWorkspacesService({store:database.store(createWorkspacesStore(database.db,database.transaction)),
+    clock:{now:Date.now},ids:{next:()=>crypto.randomUUID()}});
   const references = openReferences(database, settings, http);
   await markStep('整理画师资料');
-  if (safeStart && !lastStartFailed) setTimeout(() => notice('这次是安全启动：跳过了资料整理和图库预载。可在 设置 → 本机存储 清理，下次正常启动。', 'info'), 1200);
+  if (safeStart) { if (!lastStartFailed) setTimeout(() => notice('这次是安全启动：跳过了资料整理和图库预载。可在 设置 → 本机存储 清理，下次正常启动。', 'info'), 1200); }
   else {
     try {await references.artistPacks.recover();}
     catch {notice('旧资料清理未完成，现有资料仍可使用；下次启动会重试。');}
@@ -233,13 +310,24 @@ try {
     read: async () => JSON.parse((await PocketNative.readVault({ scope: 'booru' })).value || '{}'),
     write: value => PocketNative.writeVault({ scope: 'booru', value: JSON.stringify(value) })
   } });
-  const api = createLocalApi({ database, settings, providers, assets, media, queue, client, schemes, references, booru });
+  const assetThumbnail = openAssetThumbnails(assets);
+  const materials = openMaterials(database,assets,assetThumbnail);
+  const booruLibrary = openBooruLibrary(database, { booru, assets });
+  const backup = openPortableBackup(database,media,assets);
+  const api = createLocalApi({ database, settings, providers, assets, media, queue, client, schemes, references, booru, booruLibrary, assetThumbnail, materials, workspaces, backup });
   const browserFetch = window.fetch.bind(window);
   window.fetch = (input, options) => {
     const url = new URL(input instanceof Request ? input.url : input, location.origin);
     return url.origin === location.origin && url.pathname.startsWith('/api/') ? api.fetch(input, options) : browserFetch(input, options);
   };
-  globalThis.NAI_RUNTIME = { native: true, booru: true, download: (url, options) => api.download(url, options),
+  globalThis.NAI_RUNTIME = { native: true, booru: true, galleryFolders: true, galleryEnhancements: true, workspaces: true, download: (url, options) => api.download(url, options),
+    portableBackup:true,
+    async exportBlob(blob,name) {
+      const bytes=new Uint8Array(await blob.arrayBuffer());
+      let text='';for(let i=0;i<bytes.length;i+=16384)text+=String.fromCharCode(...bytes.subarray(i,i+16384));
+      const result=await PocketNative.exportFile({data:btoa(text),name,mime:blob.type});
+      return Boolean(result.saved);
+    },
     downloads: { getFolder: () => PocketNative.getExportFolder(), chooseFolder: () => PocketNative.chooseExportFolder() },
     loadImage: createImageLoader(url => api.fetch(url)) };
   const settingsBody = document.querySelector('.settings-dialog-body') || document.querySelector('#settingsDialog .dialog-body');
@@ -264,7 +352,7 @@ try {
     native: registerPlugin('AppUpdate'), currentVersion: appVersion });
   if (experience) {
     updateSection.className = 'settings-dialog-section native-endfield-project';
-    updateSection.innerHTML = `<div class="settings-section-heading"><span class="workspace-eyebrow">// ENDFIELD</span><h2>NAI Pocket Endfield</h2></div><p class="hint">版本 ${appVersion}-endfield.6，基于 NAI Pocket ${appVersion}。此为独立修改版，并非原作者的官方发布。不接收原版自动更新；请在个人仓库查看源码、修改说明与新版安装包。</p>`;
+    updateSection.innerHTML = `<div class="settings-section-heading"><span class="workspace-eyebrow">// ENDFIELD</span><h2>NAI Pocket Endfield</h2></div><p class="hint">版本 ${releaseVersion}，基于 NAI Pocket ${appVersion}。此为独立修改版，并非原作者的官方发布。不接收原版自动更新；请在个人仓库查看源码、修改说明与新版安装包。</p>`;
     // Personal release branch only; upstream attribution stays in the About section.
     const repository = 'https://github.com/tanghuang-meow/NAI-Pocket-Endfield';
     const owner = document.createElement('p'); owner.className = 'hint';
@@ -279,7 +367,7 @@ try {
     updateSection.append(owner, actions);
   }
   settingsBody?.append(downloadSettingsSection({ native: PocketNative, notice, experience: typeof __POCKET_EXPERIENCE__ !== 'undefined' && __POCKET_EXPERIENCE__ }),
-    await phoneAlbumSection(queue), storageSection({ request, notice }), resourcesSection, exampleImagesSection({ request, catalogUrl: V5_EXAMPLES_CATALOG_URL, notice }), styleSection, styleModelSection({ request, notice }), updateSection, aboutSection(appVersion, licenseButton));
+    await phoneAlbumSection(queue), storageSection({ request, notice }), resourcesSection, exampleImagesSection({ request, catalogUrl: V5_EXAMPLES_CATALOG_URL, notice }), styleSection, styleModelSection({ request, notice }), updateSection, diagnosticsSection(), aboutSection(appVersion, licenseButton));
   document.getElementById('artistLibraryMount')?.before(artistResourceNotice({ request, section: resourcesSection, styleSection, currentCatalogVersion: CURRENT_ARTIST_CATALOG_VERSION, currentStyleVersion: CURRENT_STYLE_VERSION }));
   await markStep('载入编辑器');
   await import('../../public/app.js');
@@ -292,12 +380,11 @@ try {
   const revealed = () => !appView || !appView.classList.contains('hidden');
   const shown = () => { clearTimeout(bootWatchdog); document.querySelector('.native-startup-slow')?.remove(); document.body.classList.remove('native-booting');
     PocketNative.bootDone().catch(() => {});
-    // Every screen that shows pictures registers its own; the rest are registered after the editor is up.
-    if (!safeStart) media.registerAll().catch(() => {}); };
+    if (!safeStart) media.registerAssets().catch(() => {}); };
   if (revealed()) shown();
   else new MutationObserver((_, observer) => { if (revealed()) { observer.disconnect(); shown(); } }).observe(appView, { attributes: true, attributeFilter: ['class'] });
   await queue.start();
-  // 回收站: pictures deleted more than 24 hours ago are deleted for good — after start, then hourly.
+  // Recycle bin expiry uses the selected policy; check after start and hourly.
   const purgeTrash = () => media.gallery.purgeExpiredTrash().catch(() => {});
   setTimeout(purgeTrash, 30 * 1000); setInterval(purgeTrash, 60 * 60 * 1000);
   updateSection.autoCheck?.(); // Experience builds never install official releases.
@@ -305,19 +392,34 @@ try {
   await App.addListener('appStateChange', state => { if (state.isActive) queue.kick(); });
   await App.addListener('backButton', async () => {
     const dialogs = [...document.querySelectorAll('dialog[open]')];
-    if (dialogs.length) { dialogs.at(-1).close(); return; }
+    if (dialogs.length) {
+      const top=dialogs.at(-1);
+      if(!top.inert)top.close();
+      return;
+    }
     if (!window.dispatchEvent(new Event('nai-navigation-back', { cancelable: true }))) return;
     if (!document.body.classList.contains('editor-tab-active')) { document.querySelector('[data-tab="editor"]')?.click(); return; }
     await App.minimizeApp();
   });
 } catch (error) {
+  const failure = classifyBootError(error, { step: bootStep }), failedAt = Date.now();
+  currentBootFailure = { ...failure, type: 'error', version: releaseVersion, step: bootStep, operation: bootOperation, startedAt: bootStartedAt, stepAt: bootStepAt, at: failedAt, durationMs: Math.max(0, failedAt - bootStartedAt), operationDurationMs: Math.max(0, failedAt - bootStepAt) };
+  // A diagnostic bridge failure must not prevent showing the recovery controls.
+  try { await Promise.race([PocketNative.bootFail({ failure }), new Promise(resolve => setTimeout(resolve, 1200))]); } catch {}
   clearTimeout(bootWatchdog); document.querySelector('.native-startup-slow')?.remove();
   document.getElementById('loginView')?.classList.add('hidden');
   document.body.classList.remove('native-booting');
   const panel = document.createElement('main'); panel.className = 'native-startup-error';
-  const title = document.createElement('h1'); title.textContent = '本机数据未能打开';
-  const detail = document.createElement('p'); detail.textContent = error.message;
+  const title = document.createElement('h1'); title.textContent = '应用未能启动';
+  const detail = document.createElement('p'); detail.textContent = `${bootStep}${bootOperation ? ` / ${bootOperation}` : ''}：${failure.summary}（${failure.code}）。${failure.suggestion}`;
   const keep = document.createElement('p'); keep.textContent = '请先点「重新打开」或重启手机。不要卸载重装：卸载会清空图库、方案和账号，无法找回。';
   const retry = document.createElement('button'); retry.textContent = '重新打开'; retry.onclick = () => location.reload();
-  panel.append(title, detail, keep, retry); document.body.append(panel);
+  const copy = diagnosticCopy('复制诊断信息', panel);
+  // The raw message remains inspectable on this screen, but is never included
+  // in a shared or persisted diagnostic report: it may contain private data.
+  const rawDetail = document.createElement('details'); rawDetail.className = 'native-startup-raw';
+  const rawTitle = document.createElement('summary'); rawTitle.textContent = '原始错误（仅本机查看）';
+  const rawMessage = document.createElement('pre'); rawMessage.textContent = String(error?.message || error).slice(0, 3000); rawMessage.className = 'native-diagnostics-report';
+  rawDetail.append(rawTitle, rawMessage);
+  panel.append(title, detail, keep, retry, copy, rawDetail); document.body.append(panel);
 }

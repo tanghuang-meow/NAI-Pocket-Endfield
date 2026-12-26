@@ -6,35 +6,46 @@ import { createAssetsService } from '../../service/assets.js';
 import { createAssetsStore } from '../../service/storage/assets.js';
 import { nativeFiles, nativeImages, localPath } from './files.js';
 import { hashBytes } from './codecs.js';
+import { createMaterialsStore } from '../../service/storage/materials.js';
+import { createVibeCache } from '../../service/vibe-cache.js';
+import { validVibeKey, vibeInformation } from '../../public/vibe-format.js';
 
 
 export function openAssets(database, settings, http, providers) {
+  const cache = createVibeCache({ store: database.store(createMaterialsStore(database.db,database.transaction)), hash:hashBytes, clock:{now:()=>Date.now()}, files:{
+    write:(name,bytes)=>nativeFiles.write(localPath('vibe-cache',name),bytes),
+    async read(name) { try { return await nativeFiles.read(localPath('vibe-cache',name)); } catch(error) {
+      if (error.code === 'OS-PLUG-FILE-0008' || /does not exist|not found|no such file/i.test(error.message)) return null;
+      throw error;
+    } }
+  } });
   const assets = createAssetsService({ store: database.store(createAssetsStore(database.db)), files: {
     write: (name, bytes) => nativeFiles.write(localPath('input-assets', name), bytes),
     locate: row => localPath('input-assets', row.stored_name), read: nativeFiles.read,
     readGallery: row => nativeFiles.read(localPath('originals', row.original_name))
   }, images: nativeImages, hash: hashBytes, ids: { next: () => crypto.randomUUID() }, clock: { now: () => Date.now() } });
-  async function vibeInput(ref, model, informationExtracted, { signal } = {}) {
-    const resolved = await assets.resolve(ref, { signal });
-    const info = Math.min(1, Math.max(0, Number(informationExtracted ?? 1)));
-    const key = await hashBytes(new TextEncoder().encode(`${resolved.sha256}|${String(model)}|${info.toFixed(6)}`));
-    const cache = localPath('vibe-cache', `${key}.bin`);
-    let cached;
-    try { cached = await nativeFiles.read(cache, { signal }); } catch { signal?.throwIfAborted(); }
-    return { resolved, info, cache, cached };
+  async function vibeInput(ref, model, informationExtracted, { signal, vibeKey } = {}) {
+    signal?.throwIfAborted();
+    const row = ref ? await assets.get(ref.id) : null;
+    const key = row?.sha256 || (validVibeKey(vibeKey) ? vibeKey : '');
+    if (!key) throw new Error('Vibe 原图或编码已不存在，请重新选择素材。');
+    const info = vibeInformation(informationExtracted ?? 1);
+    const cached = await cache.get(key,model,info);
+    if (!cached && !row) throw new Error('这份 Vibe 只有编码，没有当前模型与提取参数的编码，也没有原图可重新编码。请换回有效参数。');
+    return { key, info, cached };
   }
   async function vibeAccount(id) {
     if (!id) throw Object.assign(new Error('中转的 Vibe 参考图首次编码需要官网 Token。请在设置中添加并选择 Vibe 编码账号。'), { status: 400 });
     return providers.generationProvider('official', id);
   }
-  return { ...assets, resolveImageRef: assets.resolve,
+  return { ...assets, vibeCache:cache, resolveImageRef: assets.resolve,
     async prepareVibeGeneration(state) {
-      if (isOfficialProvider(state.provider) || state.referenceControl?.mode !== 'vibe') return;
+      if (state.referenceControl?.mode !== 'vibe') return;
       let missing = 0;
       for (const item of state.referenceControl.vibes) {
-        if (!(await vibeInput(item.image, state.model, item.informationExtracted)).cached?.length) missing++;
+        if (!(await vibeInput(item.image, state.model, item.informationExtracted, {vibeKey:item.vibeKey})).cached?.length) missing++;
       }
-      if (!missing) return;
+      if (!missing || isOfficialProvider(state.provider)) return;
       const account = await vibeAccount(state.officialAccountId);
       if (!(await confirmAction(`有 ${missing} 张 Vibe 参考图需要由官网账号「${account.accountName}」编码，参考图会发送给 NovelAI，并可能消耗该账号的额度。图片生成仍使用所选中转。`, { title: '需要编码 Vibe 参考图', confirmLabel: '编码并生成' }))) {
         throw Object.assign(new Error('已取消 Vibe 编码，未加入队列。'), { status: 409 });
@@ -48,9 +59,11 @@ export function openAssets(database, settings, http, providers) {
       const target = ratio < 0.84 ? [1024, 1536] : ratio > 1.19 ? [1536, 1024] : [1472, 1472];
       const bytes = await nativeImages.precise(resolved.filePath, target); signal?.throwIfAborted(); return bytes.toString('base64');
     },
-    async encodeVibeReference(ref, model, informationExtracted, token, { signal, officialAccountId } = {}) {
-      const { resolved, info, cache, cached } = await vibeInput(ref, model, informationExtracted, { signal });
+    async encodeVibeReference(ref, model, informationExtracted, token, { signal, officialAccountId, vibeKey } = {}) {
+      const { key, info, cached } = await vibeInput(ref, model, informationExtracted, { signal, vibeKey });
       if (cached?.length) return cached.toString('base64');
+      const bytes = await cache.encode(key,model,info,async () => {
+      const resolved = await assets.resolve(ref,{signal});
       const encodingToken = token || (await vibeAccount(officialAccountId)).token;
       const timeout = AbortSignal.timeout(settings.naiTimeoutMs);
       const response = await http.fetch(settings.naiVibeApi, { method: 'POST',
@@ -59,7 +72,9 @@ export function openAssets(database, settings, http, providers) {
       });
       if (!response.ok) throw Object.assign(new Error(`NovelAI Vibe Encode ${response.status}: ${(await response.text()).slice(0, 1500)}`), { status: response.status });
       const bytes = Buffer.from(await response.arrayBuffer()); if (!bytes.length) throw new Error('NovelAI Vibe Encode 返回为空。');
-      await nativeFiles.write(cache, bytes).catch(() => {}); return bytes.toString('base64');
+      return bytes;
+      });
+      signal?.throwIfAborted(); return bytes.toString('base64');
     }
   };
 }
