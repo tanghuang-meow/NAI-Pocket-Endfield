@@ -117,6 +117,15 @@ input, select, textarea { border-radius: 4px; }
   margin-bottom: 11px;
   border-bottom: 1px dotted var(--ef-line);
 }
+body:not(.tag-layout-legacy) #tagGroups .tag-group.tag-section {
+  background-color: var(--ef-surface);
+  border: 1px solid var(--ef-line);
+  border-top: 2px solid var(--hue, var(--ef-ink));
+  border-radius: 4px;
+  padding: 12px 13px 12px 16px;
+}
+body:not(.tag-layout-legacy) #tagGroups .tag-group.tag-section.is-empty { padding: 10px 13px 10px 16px; }
+body:not(.tag-layout-legacy) #tagGroups .tag-group.tag-section::before { display: none; }
 body:not(.tag-layout-legacy) .tag-section-head strong { font-family: var(--ef-serif); }
 
 /* Archival index-card Tag chips with left semantic bookmark bar */
@@ -180,6 +189,8 @@ body:not(.tag-layout-legacy) .option-strip .parameter-choice input + span::befor
   box-shadow: 5px 5px 0 color-mix(in srgb, var(--ef-ink) 16%, transparent);
 }
 .settings-dialog-section { border-radius: 4px; border-top: 2px solid var(--ef-ink); }
+.ef-skin-card { border-radius: 4px; }
+.ef-skin-card strong { font-family: var(--ef-serif); }
 .gallery-card, .gallery-trash-card { border-radius: 3px; }
 .toast { border-radius: 3px; border: 1px solid var(--ef-ink); border-left: 4px solid var(--ef-accent); }
 .ef-more-grid button { border-radius: 4px; }

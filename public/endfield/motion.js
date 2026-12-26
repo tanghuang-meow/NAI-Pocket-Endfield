@@ -18,17 +18,22 @@ export function installEndfieldMotion() {
     animation.cancel();
   }
 
-  function reveal(element, { slide = false, duration = 200 } = {}) {
+  function reveal(element, { slide = false, dy = 4, duration = 200 } = {}) {
     cancel(element);
     if (reduced.matches || !element.isConnected || !element.getClientRects().length || !element.animate) return;
     const frames = slide
-      ? [{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }]
+      ? [{ opacity: 0, transform: `translateY(${dy}px)` }, { opacity: 1, transform: 'none' }]
       : [{ opacity: .72 }, { opacity: 1 }];
     const animation = element.animate(frames, { duration, easing: snap });
     running.set(element, animation);
     const release = () => { if (running.get(element) === animation) running.delete(element); };
     animation.addEventListener('finish', release, { once: true });
     animation.addEventListener('cancel', release, { once: true });
+  }
+
+  function haptic(ms = 8) {
+    if (reduced.matches) return;
+    try { navigator.vibrate?.(ms); } catch {}
   }
 
   // Never transform a page: several pages contain viewport-fixed action docks.
@@ -53,12 +58,52 @@ export function installEndfieldMotion() {
       for (const record of records) {
         for (const node of record.removedNodes) cancel(node);
         for (const node of record.addedNodes) {
-          if (node.nodeType === Node.ELEMENT_NODE && node.matches('.toast')) reveal(node, { slide: true });
+          if (node.nodeType === Node.ELEMENT_NODE && node.matches('.toast')) reveal(node, { slide: true, dy: 6, duration: 210 });
         }
       }
     });
     toasts.observe(toastHost, { childList: true });
     observers.push(toasts);
+  }
+
+  // Interruptible reveals for the tag batch bar and inline tag action strip.
+  const batchBar = document.getElementById('tagBatchActions');
+  if (batchBar) {
+    let wasHidden = batchBar.hidden;
+    const batchObserver = new MutationObserver(() => {
+      const hidden = batchBar.hidden;
+      if (hidden) cancel(batchBar);
+      else if (wasHidden) reveal(batchBar, { slide: true, dy: -4, duration: 170 });
+      wasHidden = hidden;
+    });
+    batchObserver.observe(batchBar, { attributes: true, attributeFilter: ['hidden'] });
+    observers.push(batchObserver);
+  }
+
+  const tagDock = document.getElementById('tagSelectionDock');
+  if (tagDock) {
+    let wasHidden = tagDock.classList.contains('hidden');
+    const dockObserver = new MutationObserver(() => {
+      const hidden = tagDock.classList.contains('hidden');
+      if (hidden) cancel(tagDock);
+      else if (wasHidden) reveal(tagDock, { slide: true, dy: 4, duration: 160 });
+      wasHidden = hidden;
+    });
+    dockObserver.observe(tagDock, { attributes: true, attributeFilter: ['class'] });
+    observers.push(dockObserver);
+  }
+
+  // Progressive subtle haptic pulse when horizontal tag swipe locks in on touch devices.
+  const editorTab = document.getElementById('editorTab');
+  if (editorTab) {
+    let prevSweep = editorTab.dataset.tagSweep || '';
+    const sweepObserver = new MutationObserver(() => {
+      const next = editorTab.dataset.tagSweep || '';
+      if (next && next !== prevSweep) haptic(8);
+      prevSweep = next;
+    });
+    sweepObserver.observe(editorTab, { attributes: true, attributeFilter: ['data-tag-sweep'] });
+    observers.push(sweepObserver);
   }
 
   // Native details keep their keyboard and accessibility behavior. Opacity

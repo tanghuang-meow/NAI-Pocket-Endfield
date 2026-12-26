@@ -68,11 +68,20 @@ export async function runSkinChecks({ page, temporary }) {
   }
   await page.locator('#model').selectOption({ index: 0 });
 
-  // Verify settings exposes all 5 skins and default is endfield.
+  // Verify settings exposes all 5 skins in both select and visual quick-picker cards, and default is endfield.
   assert.equal(await page.locator('html').getAttribute('data-ef-skin'), 'endfield');
   await page.locator('#openSettingsButton').click();
   const options = await page.locator('#appearanceSkin option').evaluateAll(nodes => nodes.map(n => n.value));
   assert.deepEqual(options, skins, 'settings exposes all five skins in contract order');
+  const cardIds = await page.locator('.ef-skin-picker .ef-skin-card').evaluateAll(nodes => nodes.map(n => n.dataset.skinOption));
+  assert.deepEqual(cardIds, skins, 'visual skin picker exposes all five skin cards');
+  await page.locator('.ef-skin-card[data-skin-option="aurora"]').click();
+  assert.equal(await page.locator('html').getAttribute('data-ef-skin'), 'aurora', 'clicking skin card switches skin');
+  assert.equal(await page.locator('#appearanceSkin').inputValue(), 'aurora', 'skin select stays synced with quick picker');
+  assert.equal(await page.locator('.ef-skin-card[data-skin-option="aurora"]').getAttribute('aria-checked'), 'true');
+  await page.locator('#appearanceTheme').selectOption('dark');
+  await page.screenshot({ path: path.join(temporary, 'skin-aurora-settings-mobile.png') });
+  await page.locator('.ef-skin-card[data-skin-option="endfield"]').click();
   await page.locator('#closeSettingsButton').click();
 
   // Check every new skin across all 4 official palettes, viewports, contrast & option indicators.
@@ -90,10 +99,15 @@ export async function runSkinChecks({ page, temporary }) {
         ), skin);
       assert.equal(mediaState, true, `${skin} exclusively activates its own stylesheet group`);
 
-      // Non-endfield skins preserve non-zero rounded corners on tag chips.
+      // Non-endfield skins preserve non-zero rounded corners on tag chips and avoid body background-attachment: fixed.
       const chipRadius = await page.locator('.tag-section[data-group="scene"] .tag-chip').first()
         .evaluate(el => parseFloat(getComputedStyle(el).borderTopLeftRadius));
       assert.ok(chipRadius >= 4, `${skin} renders rounded tag chips (${chipRadius}px)`);
+      assert.notEqual(await page.evaluate(() => getComputedStyle(document.body).backgroundAttachment), 'fixed',
+        `${skin} avoids main-thread body background-attachment: fixed repaint`);
+      const sectionRadius = await page.locator('#tagGroups .tag-group.tag-section').first()
+        .evaluate(el => parseFloat(getComputedStyle(el).borderTopLeftRadius));
+      assert.ok(sectionRadius >= 4, `${skin} renders cardified tag sections (${sectionRadius}px)`);
 
       // Primary CTA contrast & mobile tap target height.
       const cta = await visual('.floating-generate-button');

@@ -22,15 +22,25 @@
   --au-spec: inset 0 1px 0 rgb(255 255 255 / .18);
 }
 
+/* GPU-composited multi-hue ambient backdrop eliminates main-thread scroll repaints. */
 body {
+  position: relative;
   background-color: var(--ef-paper);
+  isolation: isolate;
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
   background-image:
     radial-gradient(ellipse 68% 42% at 8% 4%, color-mix(in srgb, var(--ef-character) 22%, transparent), transparent 62%),
     radial-gradient(ellipse 62% 40% at 92% 14%, color-mix(in srgb, var(--ef-camera) 22%, transparent), transparent 62%),
     radial-gradient(ellipse 58% 38% at 14% 56%, color-mix(in srgb, var(--ef-style) 18%, transparent), transparent 64%),
     radial-gradient(ellipse 66% 42% at 88% 72%, color-mix(in srgb, var(--ef-scene) 20%, transparent), transparent 62%),
     radial-gradient(ellipse 64% 38% at 46% 98%, color-mix(in srgb, var(--ef-misc) 22%, transparent), transparent 60%);
-  background-attachment: fixed;
+  transform: translateZ(0);
 }
 body, button, input, select, textarea { font-family: var(--ef-font); }
 
@@ -167,38 +177,54 @@ input, select, textarea {
   box-shadow: 0 3px 10px rgb(0 0 0 / .16);
 }
 
-/* Plush rounded panels with delicate iridescent rims */
+/* Plush rounded panels with delicate iridescent rims (no per-card backdrop-filter for WebView fps) */
 .panel, .module-card {
   background:
-    linear-gradient(155deg, var(--au-glass), var(--au-glass)) padding-box,
+    linear-gradient(155deg, color-mix(in srgb, var(--ef-surface) 90%, transparent), color-mix(in srgb, var(--ef-surface) 88%, transparent)) padding-box,
     var(--au-rim) border-box;
   background-color: var(--ef-surface);
-  backdrop-filter: blur(16px) saturate(140%);
   border: 1.5px solid transparent;
   border-radius: 22px;
-  box-shadow: 0 8px 26px color-mix(in srgb, var(--ef-misc) 10%, rgb(0 0 0 / .05)), var(--au-spec);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--ef-misc) 10%, rgb(0 0 0 / .05)), var(--au-spec);
 }
 .character-card {
   background:
     linear-gradient(145deg,
-      color-mix(in srgb, var(--ef-character) 12%, var(--au-glass)),
-      color-mix(in srgb, var(--ef-misc) 8%, var(--au-glass))) padding-box,
+      color-mix(in srgb, var(--ef-character) 10%, color-mix(in srgb, var(--ef-surface) 90%, transparent)),
+      color-mix(in srgb, var(--ef-misc) 7%, color-mix(in srgb, var(--ef-surface) 88%, transparent))) padding-box,
     linear-gradient(135deg,
       color-mix(in srgb, var(--ef-character) 50%, transparent),
       color-mix(in srgb, var(--ef-misc) 38%, transparent)) border-box;
   background-color: var(--ef-surface);
-  backdrop-filter: blur(16px);
   border: 1.5px solid transparent;
   border-left: 3px solid var(--ef-character);
   border-radius: 22px;
-  box-shadow: 0 8px 26px color-mix(in srgb, var(--ef-character) 12%, rgb(0 0 0 / .05)), var(--au-spec);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--ef-character) 12%, rgb(0 0 0 / .05)), var(--au-spec);
 }
 .panel-title-row {
   padding-bottom: 10px;
   margin-bottom: 10px;
   border-bottom: 1px solid color-mix(in srgb, var(--ef-misc) 18%, var(--ef-line));
 }
-body:not(.tag-layout-legacy) .tag-group.tag-section::before {
+body:not(.tag-layout-legacy) #tagGroups .tag-group.tag-section {
+  background:
+    linear-gradient(150deg,
+      color-mix(in srgb, var(--hue, var(--ef-camera)) 6%, color-mix(in srgb, var(--ef-surface) 90%, transparent)),
+      color-mix(in srgb, var(--ef-surface) 88%, transparent)) padding-box,
+    linear-gradient(135deg,
+      color-mix(in srgb, var(--hue, var(--ef-camera)) 36%, transparent),
+      color-mix(in srgb, var(--ef-character) 20%, var(--ef-line))) border-box;
+  background-color: var(--ef-surface);
+  border: 1.5px solid transparent;
+  border-radius: 20px;
+  padding: 13px 13px 12px 19px;
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--hue, var(--ef-misc)) 9%, rgb(0 0 0 / .045)), var(--au-spec);
+}
+body:not(.tag-layout-legacy) #tagGroups .tag-group.tag-section.is-empty { padding: 10px 13px 10px 19px; }
+body:not(.tag-layout-legacy) #tagGroups .tag-group.tag-section::before {
+  top: 13px;
+  bottom: 13px;
+  left: 7px;
   width: 4px;
   border-radius: 999px;
   background: linear-gradient(180deg, var(--hue, var(--ef-character)), color-mix(in srgb, var(--hue, var(--ef-character)) 35%, var(--ef-accent)));
@@ -292,11 +318,21 @@ body:not(.tag-layout-legacy) .option-strip .parameter-choice input + span::befor
   box-shadow: 0 22px 58px color-mix(in srgb, var(--ef-misc) 16%, rgb(0 0 0 / .22)), var(--au-spec);
 }
 .settings-dialog-section { border-radius: 18px; }
+.ef-skin-card { border-radius: 14px; }
 .gallery-card, .gallery-trash-card { border-radius: 16px; overflow: hidden; }
 .toast { border-radius: 16px; box-shadow: 0 10px 26px color-mix(in srgb, var(--ef-misc) 16%, rgb(0 0 0 / .12)); }
 .ef-more-grid button { border-radius: 16px; }
 .booru-dialog .booru-tag { border-radius: 14px; }
 .native-endfield-project-link { border-radius: 14px; }
+
+@media (min-width: 721px) {
+  .editor-command-bar {
+    margin: 12px 24px 0;
+    border-radius: 20px;
+    border: 1.5px solid color-mix(in srgb, var(--ef-misc) 22%, var(--ef-line));
+    box-shadow: 0 8px 24px color-mix(in srgb, var(--ef-misc) 10%, rgb(0 0 0 / .06)), var(--au-spec);
+  }
+}
 
 @media (max-width: 720px) {
   .workspace-nav.tabs {

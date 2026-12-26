@@ -6,7 +6,7 @@ export function installEndfieldUi({ systemBars, appearance } = {}) {
   const media = matchMedia('(prefers-color-scheme: dark)');
   const section = document.createElement('section');
   section.className = 'settings-dialog-section';
-  section.innerHTML = '<div class="settings-section-heading"><span class="workspace-eyebrow">// APPEARANCE</span><h2>显示</h2></div><label>颜色主题<select id="appearanceTheme"></select></label><div class="ef-palette-preview" aria-hidden="true"><i></i><i></i><i></i></div><label>界面风格<select id="appearanceSkin"></select></label><p class="hint">Endfield 独立版 / 原项目：MayRain-Meow 的 NAI Pocket。与作者原版分别保存数据。</p>';
+  section.innerHTML = '<div class="settings-section-heading"><span class="workspace-eyebrow">// APPEARANCE</span><h2>显示</h2></div><label>颜色主题<select id="appearanceTheme"></select></label><div class="ef-palette-preview" aria-hidden="true"><i></i><i></i><i></i></div><label>界面风格<select id="appearanceSkin"></select></label><div class="ef-skin-picker" role="radiogroup" aria-label="快速切换界面风格"></div><p class="hint">Endfield 独立版 / 原项目：MayRain-Meow 的 NAI Pocket。与作者原版分别保存数据。</p>';
   document.querySelector('.settings-dialog-body')?.prepend(section);
   // Keep batch saving discoverable without requiring the overflow menu.
   const batchSelect = document.getElementById('gallerySelectToggle');
@@ -28,13 +28,31 @@ export function installEndfieldUi({ systemBars, appearance } = {}) {
   });
   media.addEventListener('change', applyTheme); applyTheme();
   const skinSelect = section.querySelector('#appearanceSkin');
+  const skinPicker = section.querySelector('.ef-skin-picker');
   const registeredSkins = new Set([...document.querySelectorAll('link[data-ef-skin-style]')].map(link => link.dataset.efSkinStyle));
   const availableSkins = SKINS.filter(item => !registeredSkins.size || registeredSkins.has(item.id));
-  for (const { id, label } of availableSkins) skinSelect.add(new Option(label, id));
+  const skinCards = new Map();
+  for (const { id, label } of availableSkins) {
+    skinSelect.add(new Option(label, id));
+    const [shortName, subtitle = ''] = label.split(/\s*·\s*/);
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'ef-skin-card';
+    card.setAttribute('role', 'radio');
+    card.dataset.skinOption = id;
+    card.innerHTML = `<span class="ef-skin-thumb" data-skin-thumb="${id}" aria-hidden="true"><i></i><i></i></span><strong>${shortName}</strong>${subtitle ? `<small>${subtitle}</small>` : ''}`;
+    skinCards.set(id, card);
+    skinPicker.append(card);
+  }
   function syncSkinBrand(id) {
     const meta = SKINS.find(item => item.id === id) ?? SKINS[0];
     const brand = document.querySelector('.workspace-brand-copy small'); if (brand) brand.textContent = meta.brand;
     const crumb = document.querySelector('.workspace-crumb > span'); if (crumb) crumb.textContent = meta.crumb;
+    for (const [cardId, card] of skinCards) {
+      const active = cardId === id;
+      card.setAttribute('aria-checked', String(active));
+      card.classList.toggle('active', active);
+    }
   }
   const initialSkin = applySkin(document, root.dataset.efSkin ?? readSkin()) ?? availableSkins[0]?.id;
   if (initialSkin) skinSelect.value = initialSkin;
@@ -95,23 +113,40 @@ export function installEndfieldUi({ systemBars, appearance } = {}) {
   syncNavigation();
   const dock = document.querySelector('.floating-generate-bar');
   const stormDock = document.querySelector('.storm-actions');
+  let measureFrame = 0;
+  let lastNavHeight = -1;
+  let lastDockHeight = -1;
   function measure() {
+    measureFrame = 0;
     const mobile = matchMedia('(max-width: 720px)').matches;
     const navHeight = mobile ? Math.ceil(nav.parentElement.getBoundingClientRect().height) : 0;
     const dockHeight = Math.max(...[dock, stormDock].map(el => el && getComputedStyle(el).display !== 'none' ? Math.ceil(el.getBoundingClientRect().height) : 0));
-    root.style.setProperty('--ef-nav-height', `${navHeight}px`);
-    root.style.setProperty('--ef-dock-height', `${dockHeight}px`);
+    if (navHeight !== lastNavHeight) {
+      lastNavHeight = navHeight;
+      root.style.setProperty('--ef-nav-height', `${navHeight}px`);
+    }
+    if (dockHeight !== lastDockHeight) {
+      lastDockHeight = dockHeight;
+      root.style.setProperty('--ef-dock-height', `${dockHeight}px`);
+    }
   }
-  const resize = new ResizeObserver(measure); resize.observe(nav.parentElement); if (dock) resize.observe(dock); if (stormDock) resize.observe(stormDock);
-  window.addEventListener('resize', measure); window.visualViewport?.addEventListener('resize', measure); measure();
-  skinSelect.addEventListener('change', () => {
-    const applied = applySkin(document, skinSelect.value);
+  function scheduleMeasure() {
+    if (!measureFrame) measureFrame = requestAnimationFrame(measure);
+  }
+  const resize = new ResizeObserver(scheduleMeasure); resize.observe(nav.parentElement); if (dock) resize.observe(dock); if (stormDock) resize.observe(stormDock);
+  window.addEventListener('resize', scheduleMeasure, { passive: true });
+  window.visualViewport?.addEventListener('resize', scheduleMeasure, { passive: true });
+  measure();
+  function selectSkin(requested) {
+    const applied = applySkin(document, requested);
     if (!applied) return;
     skinSelect.value = applied;
     syncSkinBrand(applied);
     try { localStorage.setItem(SKIN_KEY, applied); } catch {}
-    requestAnimationFrame(measure);
-  });
+    scheduleMeasure();
+  }
+  skinSelect.addEventListener('change', () => selectSkin(skinSelect.value));
+  for (const [id, card] of skinCards) card.addEventListener('click', () => selectSkin(id));
   document.querySelector('#nativeAlpha')?.closest('label')?.setAttribute('title', '原生透明仅支持 V5；选择 V5 后可开启。');
   document.title = 'NAI Pocket Endfield';
   syncSkinBrand(root.dataset.efSkin ?? initialSkin);

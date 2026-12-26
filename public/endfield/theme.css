@@ -272,3 +272,18 @@ body:not(.tag-layout-legacy) .command-menu button:hover { background:var(--ef-so
 .account-balance-dialog .balance-provider { margin:0; font-size:13px; color:var(--ef-muted); }
 .account-balance-dialog .balance-value { display:block; margin:6px 0; font-size:28px; color:var(--ef-ink); font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
 .account-balance-dialog .balance-detail { min-height:18px; margin:0; }
+
+/* Visual quick-picker for skins & scroll/render performance hints. */
+.ef-skin-picker { display:grid; grid-template-columns:repeat(auto-fit,minmax(92px,1fr)); gap:8px; }
+.ef-skin-card { display:grid; gap:3px; align-content:start; padding:8px; min-height:58px; text-align:left; background:var(--ef-paper); color:var(--ef-ink); border:1px solid var(--ef-line); }
+.ef-skin-card strong { font-size:12.5px; line-height:1.25; }
+.ef-skin-card small { font-size:10.5px; color:var(--ef-muted); line-height:1.2; }
+.ef-skin-card.active { border-color:var(--ef-ink); background:color-mix(in srgb,var(--ef-accent) 22%,var(--ef-surface)); }
+.ef-skin-thumb { display:flex; align-items:center; gap:4px; height:10px; margin-bottom:2px; }
+.ef-skin-thumb i { display:block; height:6px; flex:1; background:var(--ef-accent); }
+.ef-skin-thumb i:last-child { flex:.55; background:var(--ef-line); }
+.ef-skin-thumb[data-skin-thumb="prism"] i:first-child { background:linear-gradient(90deg,var(--ef-camera),var(--ef-accent)); }
+.ef-skin-thumb[data-skin-thumb="aurora"] i:first-child { background:linear-gradient(90deg,var(--ef-character),var(--ef-style),var(--ef-scene),var(--ef-camera),var(--ef-misc)); }
+.ef-skin-thumb[data-skin-thumb="folio"] i:first-child { height:2px; background:var(--ef-ink); }
+.gallery-card,.gallery-trash-card,.artist-library-card,.codex-card,.queue-item { content-visibility:auto; contain-intrinsic-size:auto 220px; }
+dialog,.settings-dialog-body,.trash-image-stage,.module-nav { overscroll-behavior:contain; }
