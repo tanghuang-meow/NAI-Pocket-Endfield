@@ -458,7 +458,10 @@ try {
     assert.equal(bootSteps.length,0,'recovery waits until the person continues');
     await recovered.getByRole('button',{name:'继续启动',exact:true}).click();
   }
-  await page.waitForFunction(()=>globalThis.NAI_RUNTIME&& !document.querySelector('#appView').classList.contains('hidden'),{},{timeout:15000});
+  const waitForEditorReady = () => page.waitForFunction(() => globalThis.NAI_RUNTIME &&
+    !document.body.classList.contains('native-booting') &&
+    document.querySelector('#appView')?.getAttribute('aria-busy') === 'false', {}, { timeout: 15000 });
+  await waitForEditorReady();
   assert.deepEqual(errors,[],'native app boots the real UI without missing imports/ports');
   if (startupDiagnostics) {
     await page.waitForFunction(()=>!document.body.classList.contains('native-booting')&&document.querySelector('#appView')?.getAttribute('aria-busy')==='false');
@@ -676,7 +679,7 @@ try {
   assert.equal(generationCalls[1].host,'image.novelai.net');assert.equal(generationCalls[1].authorization,`Bearer ${secondToken}`);
   // Recreate the WebView execution context: providers must reload from the vault.
   await page.reload();
-  await page.waitForFunction(()=>globalThis.NAI_RUNTIME&&!document.querySelector('#appView').classList.contains('hidden'));
+  await waitForEditorReady();
   const restored=(await call('/api/providers')).data.providers;
   assert.equal(restored.official.accounts.length,2);assert.equal(restored.rbq.configured,true);
   assert.ok(!JSON.stringify(restored).includes(token)&&!JSON.stringify(restored).includes(rbqToken));
@@ -729,12 +732,23 @@ try {
   assert.match(await page.locator('#generationProvider').inputValue(),/^relay:/);
   assert.match(await page.locator('#relayList').textContent(),/Synthetic relay/);
   await page.locator('#closeSettingsButton').click();
-  // 0.7.4 (website 1.9.42): the chosen channel survives restarting the app; drafts carry no route.
-  await page.waitForTimeout(300);
+  // A restored route may appear before the workspace. Catch the first
+  // interactive frame instead of masking an early generation with a timeout.
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      if (!document.body || document.body.classList.contains('native-booting')) return;
+      const view = document.querySelector('#appView');
+      if (!view || view.classList.contains('hidden')) return;
+      window.firstEditorBusy = view.getAttribute('aria-busy');
+      observer.disconnect();
+    });
+    observer.observe(document, { subtree: true, attributes: true, attributeFilter: ['class', 'aria-busy'] });
+  });
   await page.reload();
   await page.waitForFunction(()=>globalThis.NAI_RUNTIME&& !document.querySelector('#appView').classList.contains('hidden'),{},{timeout:15000});
   await page.waitForFunction(()=>(document.querySelector('#generationProvider')?.value||'').startsWith('relay:'),{},{timeout:10000});
   await page.locator('#floatingGenerateButton').click();
+  assert.equal(await page.evaluate(() => window.firstEditorBusy), 'false', 'workspace is ready before showing the editor');
   await waitCompleted(5);
   assert.equal(generationCalls.at(-1).host,'relay.example.test');assert.equal(generationCalls.at(-1).authorization,'Bearer synthetic-relay-key-123');
   const gallery=await call('/api/images');assert.equal(gallery.data.images.length,5);const image=gallery.data.images[0];
@@ -904,7 +918,7 @@ try {
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'artist browsing fits a narrow phone');
   await page.screenshot({path:path.join(temporary,'native-artists.png'),fullPage:false});
   await page.reload();
-  await page.waitForFunction(()=>globalThis.NAI_RUNTIME&&!document.querySelector('#appView').classList.contains('hidden'));
+  await waitForEditorReady();
   if(experience&&!await page.locator('[data-tab="artists"]').isVisible()){await page.locator('#mobileMoreButton').click();await page.locator('#mobileMoreDialog').getByRole('button',{name:/ARTISTS/}).click();}
   else await page.locator('[data-tab="artists"]').click();
   await library.locator('.artist-library-card').first().waitFor();
@@ -1102,7 +1116,7 @@ try {
   await searchBox.fill('catalog_artist');
   await libraryCard('catalog artist').waitFor();
   await page.reload();
-  await page.waitForFunction(()=>globalThis.NAI_RUNTIME&&!document.querySelector('#appView').classList.contains('hidden'));
+  await waitForEditorReady();
   assert.ok(recoveryCalls.length>=2,'startup reconciles from committed storage after a WebView reload');
   assert.ok(recoveryCalls.at(-1).includes('mock-pack-3'));
   assert.equal((await packSets())['pack-a'],'3');
@@ -1162,12 +1176,12 @@ try {
     await page.locator('#closeSettingsButton').click();
     // Past the 12-hour window a skipped version stays quiet; a not-skipped one gets a one-line toast that opens Settings → 应用更新.
     db.prepare("UPDATE app_state SET value='0' WHERE key='app_update_last_check'").run();
-    await page.reload();await page.waitForFunction(()=>globalThis.NAI_RUNTIME&&!document.querySelector('#appView').classList.contains('hidden'));
+    await page.reload();await waitForEditorReady();
     { const deadline=Date.now()+5000;while(githubCalls.length<4&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,50)); }
     assert.equal(githubCalls.length,4);await page.waitForTimeout(200);
     assert.equal(await page.locator('.native-update-toast').count(),0,'a skipped version is not announced');
     db.prepare("UPDATE app_state SET value='0' WHERE key='app_update_last_check'").run();db.prepare("DELETE FROM app_state WHERE key='app_update_skipped'").run();
-    await page.reload();await page.waitForFunction(()=>globalThis.NAI_RUNTIME&&!document.querySelector('#appView').classList.contains('hidden'));
+    await page.reload();await waitForEditorReady();
     const updateToast=page.locator('.native-update-toast');
     await updateToast.waitFor();await page.screenshot({path:path.join(temporary,'native-update-toast.png'),fullPage:false});
     assert.equal(await updateToast.locator('span').textContent(),`发现新版本 ${newerVersion}`);

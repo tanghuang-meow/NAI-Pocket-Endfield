@@ -13179,7 +13179,12 @@ async function bootstrap() {
     applyAuthContext(context);
     await startApp(context);
   } catch (error) {
-    if (globalThis.NAI_RUNTIME?.native) { showApp(); toast(`本机初始化失败：${error.message}`, 'error'); }
+    if (globalThis.NAI_RUNTIME?.native) {
+      // An early failure before the initial data loads must also dismiss the launch screen.
+      els.appView.setAttribute('aria-busy', 'false');
+      showApp();
+      toast(`本机初始化失败：${error.message}`, 'error');
+    }
     else showLogin();
   }
 }

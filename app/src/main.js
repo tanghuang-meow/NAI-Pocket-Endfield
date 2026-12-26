@@ -375,14 +375,15 @@ try {
     const { installEndfieldUi } = await import('../../public/endfield/ui.js');
     installEndfieldUi({ systemBars: registerPlugin('SystemBars'), appearance: options => PocketNative.setAppearance(options) });
   }
-  // Keep the launch screen until the editor is actually shown (app.js reveals #appView).
+  // The shell becomes visible before its saved workspace, provider and folder
+  // are restored. Keep the launch screen and watchdog until the editor is ready.
   const appView = document.getElementById('appView');
-  const revealed = () => !appView || !appView.classList.contains('hidden');
+  const revealed = () => !appView || (!appView.classList.contains('hidden') && appView.getAttribute('aria-busy') !== 'true');
   const shown = () => { clearTimeout(bootWatchdog); document.querySelector('.native-startup-slow')?.remove(); document.body.classList.remove('native-booting');
     PocketNative.bootDone().catch(() => {});
     if (!safeStart) media.registerAssets().catch(() => {}); };
   if (revealed()) shown();
-  else new MutationObserver((_, observer) => { if (revealed()) { observer.disconnect(); shown(); } }).observe(appView, { attributes: true, attributeFilter: ['class'] });
+  else new MutationObserver((_, observer) => { if (revealed()) { observer.disconnect(); shown(); } }).observe(appView, { attributes: true, attributeFilter: ['class', 'aria-busy'] });
   await queue.start();
   // Recycle bin expiry uses the selected policy; check after start and hourly.
   const purgeTrash = () => media.gallery.purgeExpiredTrash().catch(() => {});
