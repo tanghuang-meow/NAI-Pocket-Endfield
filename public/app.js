@@ -5,6 +5,7 @@ import { validVibeKey } from './vibe-format.js';
 import { createImageComparison } from './image-compare-panel.js';
 import { applyComparisonSelection } from './image-compare.js';
 import { installImageViewer } from './image-viewer.js';
+import { bindTagGestures } from './tag-gesture-controller.js';
 import { createTagSelection } from './tag-selection.js';
 import { createTagSelectionView, chipNode, paintSelection, visibleTagRefs } from './tag-selection-view.js';
 import { tagDragEdgeSpeed, tagDragScrollStep } from './tag-drag-scroll.js';
@@ -353,7 +354,7 @@ let activeEditorModule = 'all';
 let editorFocusMode = false;
 let denseTagsMode = false;
 let tagSearchQuery = '';
-let tagDragSuppressClickUntil = 0;
+let tagGestures = null;
 let activeTagDrag = null;
 let editorScrollRaf = 0;
 let schemesInitialized = false;
@@ -2739,7 +2740,6 @@ function beginTagDrag(card, sourceRef, tag, x, y) {
   navigator.vibrate?.(12);
 
   activeTagDrag = {
-    ...(activeTagDrag || {}),
     dragging: true,
     sourceRef,
     tagId: tag.id,
@@ -2806,7 +2806,6 @@ function commitTagDrag() {
 function finishTagDrag({ commit = true } = {}) {
   const drag = activeTagDrag;
   if (!drag) return;
-  if (drag.timer) clearTimeout(drag.timer);
   if (drag.raf) cancelAnimationFrame(drag.raf);
   const wasDragging = Boolean(drag.dragging);
   if (wasDragging && commit) commitTagDrag();
@@ -2816,92 +2815,7 @@ function finishTagDrag({ commit = true } = {}) {
   clearTagDropIndicators();
   if (els.characterDragTargets) els.characterDragTargets.innerHTML = '';
   document.body.classList.remove('tag-drag-active');
-  if (wasDragging) tagDragSuppressClickUntil = Date.now() + 420;
   activeTagDrag = null;
-}
-
-function bindLongPressTagDrag(card, sourceRef, tag) {
-  if (!card || card.dataset.longPressDragReady) return;
-  card.dataset.longPressDragReady = '1';
-  const eligibleSurface = target => Boolean(target.closest?.('.tag-copy, .drag-handle'));
-
-  // Touch: a stationary 360 ms hold enters drag mode. Before that, normal vertical swipes still scroll the page.
-  card.addEventListener('touchstart', event => {
-    if (tagSelection.multi || event.touches.length !== 1 || !eligibleSurface(event.target) || activeTagDrag) return;
-    const touch = event.touches[0];
-    const pending = {
-      dragging: false,
-      sourceRef,
-      tagId: tag.id,
-      originCard: card,
-      startX: touch.clientX,
-      startY: touch.clientY,
-      lastX: touch.clientX,
-      lastY: touch.clientY,
-      timer: null
-    };
-    activeTagDrag = pending;
-    pending.timer = setTimeout(() => {
-      if (activeTagDrag !== pending) return;
-      beginTagDrag(card, sourceRef, tag, pending.lastX, pending.lastY);
-    }, 360);
-  }, { passive: true });
-
-  card.addEventListener('touchmove', event => {
-    const drag = activeTagDrag;
-    if (!drag || drag.originCard !== card || event.touches.length !== 1) return;
-    const touch = event.touches[0];
-    drag.lastX = touch.clientX;
-    drag.lastY = touch.clientY;
-    if (!drag.dragging) {
-      if (Math.hypot(touch.clientX - drag.startX, touch.clientY - drag.startY) > 10) finishTagDrag({ commit: false });
-      return;
-    }
-    event.preventDefault();
-    updateTagDragPosition(touch.clientX, touch.clientY);
-  }, { passive: false });
-
-  card.addEventListener('touchend', event => {
-    const drag = activeTagDrag;
-    if (!drag || drag.originCard !== card) return;
-    if (drag.dragging) event.preventDefault();
-    finishTagDrag({ commit: true });
-  }, { passive: false });
-  card.addEventListener('touchcancel', () => {
-    if (activeTagDrag?.originCard === card) finishTagDrag({ commit: false });
-  }, { passive: true });
-
-  // Desktop: the visible handle starts immediately, avoiding HTML5 drag-and-drop inconsistencies.
-  card.querySelector('.drag-handle')?.addEventListener('pointerdown', event => {
-    if (tagSelection.multi || event.pointerType !== 'mouse' || event.button !== 0 || activeTagDrag) return;
-    event.preventDefault();
-    const pending = { dragging: false, sourceRef, tagId: tag.id, originCard: card, startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY };
-    activeTagDrag = pending;
-    beginTagDrag(card, sourceRef, tag, event.clientX, event.clientY);
-    const move = moveEvent => {
-      if (activeTagDrag?.originCard !== card) return;
-      moveEvent.preventDefault();
-      updateTagDragPosition(moveEvent.clientX, moveEvent.clientY);
-    };
-    const up = upEvent => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      window.removeEventListener('pointercancel', cancel);
-      if (activeTagDrag?.originCard === card) {
-        upEvent.preventDefault();
-        finishTagDrag({ commit: true });
-      }
-    };
-    const cancel = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      window.removeEventListener('pointercancel', cancel);
-      if (activeTagDrag?.originCard === card) finishTagDrag({ commit: false });
-    };
-    window.addEventListener('pointermove', move, { passive: false });
-    window.addEventListener('pointerup', up, { passive: false });
-    window.addEventListener('pointercancel', cancel, { passive: true });
-  });
 }
 
 function renderTagGroups() {
@@ -3293,13 +3207,11 @@ function createLegacyCharacterTagCard(characterId, kind, tag) {
     </div>`;
   card.classList.toggle('translations-hidden', !translationVisible());
   card.dataset.searchText = `${tag.text} ${translation}`;
-  bindLongPressTagDrag(card, { scope: 'character', characterId, kind }, tag);
 
   bindHoldRepeat(card.querySelector('[data-action="minus"]'), () => adjustTagWeight(tag, -1, card));
   bindHoldRepeat(card.querySelector('[data-action="plus"]'), () => adjustTagWeight(tag, 1, card));
 
   card.addEventListener('click', event => {
-    if (Date.now() < tagDragSuppressClickUntil) { event.preventDefault(); event.stopPropagation(); return; }
     const action = event.target.closest('[data-action]')?.dataset.action;
     if (!action || action === 'minus' || action === 'plus') return;
     event.preventDefault();
@@ -3448,13 +3360,11 @@ function createLegacyTagCard(groupKey, tag) {
     </div>`;
   card.classList.toggle('translations-hidden', !translationVisible());
   card.dataset.searchText = `${tag.text} ${translation}`;
-  bindLongPressTagDrag(card, { scope: 'global', groupKey }, tag);
 
   bindHoldRepeat(card.querySelector('[data-action="minus"]'), () => adjustTagWeight(tag, -1, card));
   bindHoldRepeat(card.querySelector('[data-action="plus"]'), () => adjustTagWeight(tag, 1, card));
 
   card.addEventListener('click', event => {
-    if (Date.now() < tagDragSuppressClickUntil) { event.preventDefault(); event.stopPropagation(); return; }
     const action = event.target.closest('[data-action]')?.dataset.action;
     if (!action || action === 'minus' || action === 'plus') return;
     event.preventDefault();
@@ -3513,12 +3423,7 @@ function createTagChip(ref, tag) {
     ref, tag, selected, artist, unverified: artistUnverified(artistIdentity),
     translation, showTranslation: translationVisible()
   });
-  // Global UC chips move through the dock only; drag targets are Tag lists.
-  if (ref.scope !== 'uc') bindLongPressTagDrag(card, ref.scope === 'character' ? { scope: 'character', characterId: ref.characterId, kind: ref.kind } : { scope: 'global', groupKey: ref.groupKey }, tag);
-  bindWeightScrub(card, ref, tag);
-  card.title = '点选后可左右滑动调整权重；长按拖动';
   card.addEventListener('click', event => {
-    if (Date.now() < tagDragSuppressClickUntil) { event.preventDefault(); event.stopPropagation(); return; }
     if (quickDeleteMode) { event.preventDefault(); event.stopPropagation(); return quickDeleteTag({ ...ref, id: tag.id }); }
     if (!event.target.closest('[data-action="select"]')) return;
     event.preventDefault();
@@ -3570,18 +3475,19 @@ function toggleTagSelection(ref, { additive = false } = {}) {
 }
 
 function clearTagSelection() {
+  tagGestures?.cancel();
   if (!tagSelection.size && !tagSelection.multi) return;
   tagSelection.setMulti(false);
   paintTagSelection();
 }
 
 function setTagMultiSelect(on) {
+  tagGestures?.cancel();
   tagSelection.setMulti(on);
   if (tagSelection.multi) {
     setQuickDelete(false);
     if (editMode.text) setEditMode({ text: false });
     if (activeTagDrag) finishTagDrag({ commit: false });
-    activeScrub = null;
   }
   paintTagSelection();
 }
@@ -3822,6 +3728,7 @@ function asOneHistoryStep(run) {
 }
 
 function resetTagHistory() {
+  tagGestures?.cancel();
   tagHistory.undo.length = 0;
   tagHistory.redo.length = 0;
   tagHistory.last = tagStateSnapshot();
@@ -3981,6 +3888,7 @@ function applyEditMode() {
 }
 
 function setEditMode(patch) {
+  tagGestures?.cancel();
   if (pendingPromptConflict && (patch.text === false || patch.side === 'negative')) { resolvePromptConflict(); return; }
   if (directPromptEdited && (patch.text === false || patch.side === 'negative')) compilePromptToPreview(true);
   if (patch.text === true && tagSelection.multi) clearTagSelection();
@@ -5025,6 +4933,7 @@ async function syncTagTranslationsFromCache() {
 let quickDeleteMode = false;
 
 function setQuickDelete(on) {
+  tagGestures?.cancel();
   quickDeleteMode = Boolean(on) && tagLayout() !== 'legacy';
   document.body.classList.toggle('quick-delete', quickDeleteMode);
   const button = $('#quickDeleteButton');
@@ -5046,7 +4955,7 @@ function quickDeleteTag(ref) {
 const SELECTION_KEEPERS = '.tag-chip, #tagSelectionDock, #tagBatchActions, #tagMultiSelectButton, dialog, .command-menu, #commandMenuButton, [data-history], #tagUndoButton, #tagRedoButton, .tag-drag-ghost, .codex-detail, .params-sheet-open .sticky-settings, .position-sheet';
 function bindTapOutsideToClear() {
   document.addEventListener('click', event => {
-    if (tagSelection.multi || !tagSelection.size || tagLayout() === 'legacy' || Date.now() < tagDragSuppressClickUntil) return;
+    if (tagSelection.multi || !tagSelection.size || tagLayout() === 'legacy') return;
     // The path is fixed at dispatch time, so a strip button that re-rendered
     // the strip (and is now detached) still counts as inside it.
     if (event.composedPath().some(node => node instanceof Element && node.matches(SELECTION_KEEPERS))) return;
@@ -5055,75 +4964,59 @@ function bindTapOutsideToClear() {
   });
 }
 
-// Swipe a selected chip left / right to change its weight (one 0.1 step per
-// ~22px). Only selected chips respond, vertical moves still scroll, and the
-// whole swipe is a single undo step.
-const SCRUB_STEP_PX = 22;
-// The swipe is tracked at document level by Tag id, so a re-render of the
-// chip mid-gesture (translations arriving, list refresh) does not break it.
-let activeScrub = null;
-function scrubTarget() {
-  if (!activeScrub) return null;
-  const ref = { ...activeScrub.ref, id: activeScrub.tagId };
-  const tag = tagListForRef(ref)?.find(item => item.id === activeScrub.tagId);
-  return tag ? { ref, tag, card: chipNode(ref) } : null;
+// Weight changes stay in the view during a swipe. Commit once on release so
+// cancellation, selection and scrolling never write prompt text or history.
+function scrubbedWeight(tag, steps) {
+  let weight = finiteTagWeight(tag.weight);
+  for (let i = 0; i < Math.abs(steps); i += 1) weight = stepTagWeight(weight, Math.sign(steps));
+  return weight;
 }
 
-function bindWeightScrub(card, ref, tag) {
-  card.addEventListener('pointerdown', event => {
-    if (tagSelection.multi || !card.classList.contains('selected') || quickDeleteMode || event.button > 0 || !event.target.closest('.tag-copy')) return;
-    activeScrub = { id: event.pointerId, ref, tagId: tag.id, x: event.clientX, y: event.clientY, start: finiteTagWeight(tag.weight), steps: 0, active: false };
-  });
+function previewTagWeight(ref, steps) {
+  const found = getScopedTag(ref), card = chipNode(ref);
+  if (!found || !card) return;
+  const weight = scrubbedWeight(found.tag, steps);
+  card.classList.add('scrubbing');
+  tagView.paintChipWeight(card, weight);
+  tagView.updateWeights(selectedTagEntries().map(entry =>
+    entry.tag === found.tag ? { tag: { weight } } : entry));
+  navigator.vibrate?.(4);
 }
 
-function bindWeightScrubDocument() {
-  document.addEventListener('pointermove', event => {
-    const scrub = activeScrub;
-    if (!scrub || event.pointerId !== scrub.id) return;
-    const dx = event.clientX - scrub.x, dy = event.clientY - scrub.y;
-    if (!scrub.active) {
-      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { activeScrub = null; return; }
-      if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
-      scrub.active = true;
-      if (activeTagDrag && !activeTagDrag.dragging) finishTagDrag({ commit: false });
-    }
-    event.preventDefault();
-    const target = scrubTarget();
-    if (!target) { activeScrub = null; return; }
-    target.card?.classList.add('scrubbing');
-    const steps = Math.trunc(dx / SCRUB_STEP_PX);
-    if (steps === scrub.steps) return;
-    scrub.steps = steps;
-    let weight = scrub.start;
-    for (let i = 0; i < Math.abs(steps); i += 1) weight = stepTagWeight(weight, Math.sign(steps));
-    target.tag.weight = weight;
-    if (target.card) tagView.paintChipWeight(target.card, weight);
-    updateTagDockValues();
-    navigator.vibrate?.(4);
-  }, { passive: false });
-  const finish = event => {
-    const scrub = activeScrub;
-    if (!scrub || event.pointerId !== scrub.id) return;
-    activeScrub = null;
-    document.querySelectorAll('.tag-chip.scrubbing').forEach(node => node.classList.remove('scrubbing'));
-    if (!scrub.active) return;
-    tagDragSuppressClickUntil = Date.now() + 350;
-    activeScrub = scrub;
-    const target = scrubTarget();
-    activeScrub = null;
-    if (!target || finiteTagWeight(target.tag.weight) === scrub.start) return;
-    syncUcChipsIfTouched([target.ref]);
+function finishTagWeight(ref, steps, commit) {
+  const found = getScopedTag(ref);
+  if (!found) return;
+  const weight = scrubbedWeight(found.tag, steps);
+  if (commit && weight !== finiteTagWeight(found.tag.weight)) {
+    found.tag.weight = weight;
+    syncUcChipsIfTouched([ref]);
     compilePromptToPreview();
-    refreshTagChip({ ref: target.ref, tag: target.tag });
-    updateTagDockValues();
-  };
-  document.addEventListener('pointerup', finish);
-  document.addEventListener('pointercancel', finish);
+  }
+  refreshTagChip({ ref, tag: found.tag });
+  updateTagDockValues();
+}
+
+function applyTagSweep(refs, selected) {
+  tagSelection.setSelected(refs, selected);
+  if (!tagSelection.multi) setTagMultiSelect(true);
+  else paintTagSelection();
 }
 
 function bindNewLayoutControls() {
   bindTapOutsideToClear();
-  bindWeightScrubDocument();
+  tagGestures = bindTagGestures($('#editorTab'), {
+    mode: () => ({ multi: tagSelection.multi, quickDelete: quickDeleteMode }),
+    isSelected: ref => tagSelection.has(ref),
+    applySelection: applyTagSweep,
+    previewWeight: previewTagWeight,
+    endWeight: finishTagWeight,
+    startDrag(card, ref, x, y) {
+      beginTagDrag(card, ref, getScopedTag(ref)?.tag, x, y);
+      return Boolean(activeTagDrag?.dragging);
+    },
+    moveDrag: updateTagDragPosition,
+    endDrag: commit => finishTagDrag({ commit })
+  });
   $('#quickDeleteButton')?.addEventListener('click', () => setQuickDelete(!quickDeleteMode));
   $('#tagMultiSelectButton')?.addEventListener('click', () => setTagMultiSelect(!tagSelection.multi));
   $('#tagBatchActions')?.addEventListener('click', event => {

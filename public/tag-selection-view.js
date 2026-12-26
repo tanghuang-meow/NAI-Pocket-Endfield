@@ -55,7 +55,7 @@ function renderTagBatchActions({ entries, multi, moveOptions, canCollect }) {
       <button type="button" data-tag-batch="delete" ${entries.length ? '' : 'disabled'}>删除所选</button>
       ${canCollect ? `<button type="button" data-tag-batch="inspiration" ${entries.length?'':'disabled'}>收藏所选</button>` : ''}
     </div>
-    ${entries.length ? '' : '<p>点选 Tag；可切换分区继续选择，再一起移动。</p>'}`;
+    ${entries.length ? '' : '<p>左右滑过多个标签可连续选取。从已选标签起滑可连续取消。</p>'}`;
 }
 
 function tagMoveOptions(groups, characters, escapeHtml) {
@@ -107,7 +107,7 @@ export function createTagSelectionView({
       : ref.scope === 'global' ? { scope: 'global', groupKey: ref.groupKey, tagId: tag.id } : null;
     card.innerHTML = `
       ${artist ? artistJumpLinkHtml(tag.text, 'chip-artist-jump', artistTarget) : ''}
-      <button type="button" class="tag-copy" data-action="select" aria-pressed="${selected}" title="点选后在底部操作；长按拖动">
+      <button type="button" class="tag-copy" data-action="select" aria-pressed="${selected}" title="横滑选取多个标签。单选后横滑调权重，长按拖动">
         <span class="chip-line"><strong>${escapeHtml(tag.text)}</strong>${weight !== 1 ? `<em class="chip-weight">×${escapeHtml(formatTagWeight(weight))}</em>` : ''}${hasLegacyBrackets(tag) ? `<em class="bracket-mark" title="保留原始括号写法 ${escapeHtml(tag.raw)}；改权重后转为数字格式">${tag.raw.startsWith('[') ? '[ ]' : '{ }'}</em>` : ''}${tag.bundle ? '<em class="bundle-mark">整块</em>' : ''}</span>
         <small class="tag-translation ${translation ? '' : 'missing'}">${escapeHtml(translation || '暂无释义')}</small>
       </button>
