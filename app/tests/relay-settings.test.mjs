@@ -18,6 +18,7 @@ export async function runRelaySettingsChecks({ page, getVault, generationCalls, 
   async function assertReset() {
     for (const id of ['relayName', 'relayApiUrl', 'rbqApiKey', 'relayExtraKey']) assert.equal(await page.locator(`#${id}`).inputValue(), '', `${id} reset`);
     assert.equal(await page.locator('#relayAllowHttp').isChecked(), false, 'HTTP permission never carries into a new form');
+    assert.equal(await page.locator('#relayBalanceMode').inputValue(), 'auto', 'balance detection resets for a new relay');
     assert.equal(await page.locator('#cancelRelayEdit').isVisible(), false);
   }
   await page.evaluate(() => {
@@ -48,13 +49,15 @@ export async function runRelaySettingsChecks({ page, getVault, generationCalls, 
   await page.getByText('这个地址使用 HTTP，请勾选“允许此中转使用 HTTP”。', { exact: true }).waitFor();
   assert.equal(records().length, 0, 'HTTP without explicit permission never persists to native vault');
   let submitted = await page.evaluate(() => window.relaySettingsSubmissions);
-  assert.deepEqual(submitted.at(-1).body, { name, apiUrl: endpoint, key: combined, allowInsecureHttp: false });
+  assert.deepEqual(submitted.at(-1).body, { name, apiUrl: endpoint, key: combined, allowInsecureHttp: false, balanceMode: 'auto' });
+  await page.locator('#relayBalanceMode').selectOption('none');
   await page.locator('#relayAllowHttp').check();
   await page.locator('#saveRbqKeyButton').click();
   await page.locator('#relayList .provider-account-row').waitFor();
   assert.equal(records().length, 1);
   const saved = records()[0], providerId = `relay:${saved.id}`;
   assert.equal(saved.allowInsecureHttp, true, 'native vault saves explicit HTTP consent');
+  assert.equal(saved.balanceMode, 'none', 'a disabled balance check persists with the relay');
   assert.equal(saved.apiUrl, endpoint, 'native API keeps the exact endpoint path');
   assert.equal(secretFor(saved), combined, 'UI trims each half and concatenates without adding separators');
   assert.equal(await page.locator('#generationProvider').inputValue(), providerId);
@@ -98,6 +101,7 @@ export async function runRelaySettingsChecks({ page, getVault, generationCalls, 
   await openSettings();
   await page.locator(`[data-edit-relay="${providerId}"]`).click();
   assert.equal(await page.locator('#relayAllowHttp').isChecked(), true, 'reloaded native vault restores HTTP permission');
+  assert.equal(await page.locator('#relayBalanceMode').inputValue(), 'none', 'editing or reloading preserves disabled balance checks');
   assert.equal(await page.locator('#rbqApiKey').inputValue(), '');
   assert.equal(await page.locator('#relayExtraKey').inputValue(), '');
   assert.equal(secretFor(records()[0]), combined);
