@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 
-export async function runSkinChecks({ page, temporary }) {
+export async function runSkinChecks({ page, temporary, nativeBars }) {
   const skins = ['endfield', 'atelier', 'prism', 'aurora', 'folio'];
   const palettes = ['light', 'dark', 'blue-coral', 'rose-night'];
   const optionIds = ['qualityToggle', 'preferBrownian', 'varietyBoost', 'nativeAlpha'];
@@ -105,6 +105,13 @@ export async function runSkinChecks({ page, temporary }) {
       await selectAppearance(skin, palette);
       assert.equal(await page.locator('html').getAttribute('data-ef-skin'), skin);
       assert.equal(await page.locator('html').getAttribute('data-ef-palette'), palette);
+      const paper = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--ef-paper').trim());
+      const expectedStyle = ['dark', 'rose-night'].includes(palette) ? 'DARK' : 'LIGHT';
+      const deadline = Date.now() + 2000;
+      while ((nativeBars.style !== expectedStyle || nativeBars.background !== paper) && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.deepEqual(nativeBars, { style: expectedStyle, background: paper }, 'system bar icons and background follow the same palette');
 
       // Only the selected skin's stylesheets are active.
       const mediaState = await page.evaluate(active =>

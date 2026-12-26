@@ -171,11 +171,25 @@ public class PocketNativePlugin extends Plugin {
     @PluginMethod public void bootFail(PluginCall call) { BootRecord.fail(getContext(), call.getObject("failure", new JSObject())); call.resolve(); }
     @PluginMethod public void bootDone(PluginCall call) { BootRecord.done(getContext()); call.resolve(); }
 
+    private Integer appearanceColor;
+
+    @Override protected void handleOnConfigurationChanged(android.content.res.Configuration config) {
+        super.handleOnConfigurationChanged(config);
+        if (appearanceColor == null) return;
+        // SystemBars reapplies the Android theme on configuration changes.
+        // Draw the current palette after all plugins finish handling the event.
+        android.view.View decor = getActivity().getWindow().getDecorView();
+        decor.post(() -> {
+            if (decor.isAttachedToWindow()) decor.setBackgroundColor(appearanceColor);
+        });
+    }
+
     @PluginMethod public void setAppearance(PluginCall call) {
         final String fallback = Boolean.TRUE.equals(call.getBoolean("dark", false)) ? "#0B0C10" : "#F4F4F2";
         final String background = call.getString("background", fallback);
         final int color = android.graphics.Color.parseColor(background != null && background.matches("#[0-9a-fA-F]{6}") ? background : fallback);
         getActivity().runOnUiThread(() -> {
+            appearanceColor = color;
             getActivity().getWindow().getDecorView().setBackgroundColor(color);
             getBridge().getWebView().setBackgroundColor(color);
             getActivity().getWindow().setStatusBarColor(color);

@@ -125,9 +125,18 @@ for(const name of ['styles.css','workspace.css','tag-chips.css','artist-browser.
 await fs.cp(path.join(appRoot,'www/icons'),path.join(out,'icons'),{recursive:true});
 if (experience) await fs.cp(path.join(appRoot,'www/endfield'),path.join(out,'endfield'),{recursive:true});
 function local(name) { const file=path.resolve(dataRoot,String(name));if(!file.startsWith(dataRoot+path.sep))throw new Error('Fixture path escaped');return file; }
+// Model the actual Android plugin resetting the window background on each icon update.
+const nativeBars = { style: '', background: '' };
 async function rpc(name,args) {
-  if(name==='SystemBars.setStyle')return {};
-  if(name==='PocketNative.setAppearance')return {};
+  if(name==='SystemBars.setStyle'){
+    nativeBars.style=args.style;
+    nativeBars.background='android-default';
+    return {};
+  }
+  if(name==='PocketNative.setAppearance'){
+    nativeBars.background=args.background;
+    return {};
+  }
   if(name==='PocketNative.backupBuild'){
     assert.equal(args.entries.length,0,'UI fixture exports text-only projects');
     backupFixture=args.manifest;
@@ -549,7 +558,7 @@ try {
     assert.deepEqual(errors, [], 'queue, similarity, image gestures and palettes have no uncaught browser errors');
   } else if (process.argv.includes('--skin-checks')) {
     const { runSkinChecks } = await import('./skin-ui.test.mjs');
-    await runSkinChecks({ page, temporary }).catch(async error => {
+    await runSkinChecks({ page, temporary, nativeBars }).catch(async error => {
       await page.screenshot({ path: path.join(temporary, 'skin-failure.png') });
       console.log(`Skin failure screenshot: ${temporary}`); throw error;
     });

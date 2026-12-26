@@ -14,13 +14,18 @@ export function installEndfieldUi({ systemBars, appearance } = {}) {
   const select = section.querySelector('#appearanceTheme');
   for (const { id, label } of PALETTES) select.add(new Option(label, id));
   select.value = root.dataset.efPalette ?? readPalette();
-  function applyTheme() {
+  let paletteRevision = 0;
+  async function applyTheme() {
+    const revision = ++paletteRevision;
     const { id, dark } = applyPalette(root, select.value, media.matches);
     select.value = id;
     const background = getComputedStyle(root).getPropertyValue('--ef-paper').trim();
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', background);
-    appearance?.({ dark, background }).catch(() => {});
-    systemBars?.setStyle({ style: dark ? 'DARK' : 'LIGHT' }).catch(() => {});
+    // Capacitor resets the decor background when changing icon contrast.
+    // Paint the selected surface last, ignoring an older switch still in flight.
+    try { await systemBars?.setStyle({ style: dark ? 'DARK' : 'LIGHT' }); } catch {}
+    if (revision !== paletteRevision) return;
+    try { await appearance?.({ dark, background }); } catch {}
   }
   select.addEventListener('change', () => {
     applyTheme();
