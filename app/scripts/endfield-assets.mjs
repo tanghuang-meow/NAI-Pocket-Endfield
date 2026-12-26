@@ -1,6 +1,22 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import postcss from 'postcss';
+import { build } from 'esbuild';
+
+// The first skin is the default. Keep full resets and generated compatibility
+// overrides in their own group so a different skin can opt out of both.
+const skins = [
+  { id: 'endfield', sheets: ['compat.css', 'theme.css', 'motion.css'] }
+];
+
+export function endfieldHead() {
+  return [
+    '<link rel="stylesheet" href="/endfield/tokens.css">',
+    ...skins.flatMap(({ id, sheets }, index) => sheets.map(file =>
+      `<link rel="stylesheet" href="/endfield/${file}" data-ef-skin-style="${id}" media="${index ? 'not all' : 'all'}">`)),
+    '<script src="/endfield/boot.js"></script>'
+  ].join('\n');
+}
 
 // Category colors carry meaning. Preserve those relationships while choosing
 // readable shades for each theme; neutralize decorative legacy colors below.
@@ -13,10 +29,13 @@ const semanticHues = {
 
 // An optional visual adapter for the inherited component styles. Layout, image
 // pixels, masks and editing canvases are not transformed. Theme tokens live in
-// public/endfield/theme.css; removing this adapter restores the original skin.
+// public/endfield/tokens.css. Each skin chooses whether to load compat.css.
 export async function writeEndfieldAssets(project, out) {
   const source = path.join(project, 'public/endfield');
-  await fs.cp(source, path.join(out, 'endfield'), { recursive: true });
+  const target = path.join(out, 'endfield');
+  await fs.cp(source, target, { recursive: true, filter: file => !file.endsWith('.js') });
+  await build({ entryPoints: [path.join(source, 'boot.js')], outfile: path.join(target, 'boot.js'),
+    bundle: true, format: 'iife', target: 'chrome110', legalComments: 'none' });
   const sheets = ['styles.css', 'workspace.css', 'tag-chips.css', 'artist-browser.css', 'artist-library.css', 'native.css'];
   const result = postcss.root();
   for (const name of sheets) {

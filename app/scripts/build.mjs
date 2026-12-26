@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { publicCss, publicHtml } from './public-assets.mjs';
 import { writeLicenses } from './licenses.mjs';
-import { writeEndfieldAssets } from './endfield-assets.mjs';
+import { endfieldHead, writeEndfieldAssets } from './endfield-assets.mjs';
 const experience = process.argv.includes('--experience');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), project = path.dirname(root);
 const out = path.join(root, 'www');
@@ -31,7 +31,7 @@ for (const name of ['icon-flow-192.png','icon-flow-512.png','apple-touch-icon.pn
 let html = publicHtml(await fs.readFile(path.join(project,'public/index.html'),'utf8'));
 if (experience) {
   await writeEndfieldAssets(project, out);
-  html = html.replace('</head>', '<script src="/endfield/boot.js"></script><link rel="stylesheet" href="/endfield/compat.css"><link rel="stylesheet" href="/endfield/theme.css"><link rel="stylesheet" href="/endfield/motion.css"></head>');
+  html = html.replace('</head>', endfieldHead() + '</head>');
 }
 await fs.writeFile(path.join(out,'index.html'),html);
 await fs.writeFile(path.join(out,'build-profile.json'), JSON.stringify({ experience, sourceVersion: JSON.parse(await fs.readFile(path.join(root,'package.json'),'utf8')).version }) + '\n');

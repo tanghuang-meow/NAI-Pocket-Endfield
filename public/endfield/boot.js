@@ -1,11 +1,9 @@
-(() => {
-  const root = document.documentElement;
-  root.dataset.efAccent = 'yellow'; root.dataset.efPaper = 'neutral';
-  root.dataset.efCut = 'tight'; root.dataset.efGround = 'plain';
-  root.dataset.efDensity = 'standard'; root.dataset.efMotion = 'calm';
-  let preference = 'system';
-  try { preference = localStorage.getItem('nai-pocket-theme') || 'system'; } catch {}
-  if (!['system', 'light', 'dark', 'blue-coral', 'rose-night'].includes(preference)) preference = 'system';
-  root.dataset.efPalette = preference;
-  root.dataset.theme = preference === 'dark' || preference === 'rose-night' || preference === 'system' && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-})();
+import { applyPalette, applySkin, readPalette } from './appearance.js';
+
+// Bundled as a classic script at the end of <head>, before the body paints.
+const root = document.documentElement;
+root.dataset.efAccent = 'yellow'; root.dataset.efPaper = 'neutral';
+root.dataset.efCut = 'tight'; root.dataset.efGround = 'plain';
+root.dataset.efDensity = 'standard'; root.dataset.efMotion = 'calm';
+applySkin(document);
+applyPalette(root, readPalette(), matchMedia('(prefers-color-scheme: dark)').matches);
