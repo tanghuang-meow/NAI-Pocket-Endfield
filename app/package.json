@@ -1,7 +1,7 @@
 {
   "name": "nai-pocket-android",
   "version": "0.7.10",
-  "endfieldBuild": { "revision": 14, "versionCode": 46 },
+  "endfieldBuild": { "revision": 15, "versionCode": 47 },
   "private": true,
   "type": "module",
   "scripts": {
