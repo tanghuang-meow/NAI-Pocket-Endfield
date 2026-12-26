@@ -544,6 +544,13 @@ try {
     const { runUsabilityChecks } = await import('./usability-ui.test.mjs');
     await runUsabilityChecks({ page, db, dataRoot, temporary });
     assert.deepEqual(errors, [], 'queue, similarity, image gestures and palettes have no uncaught browser errors');
+  } else if (process.argv.includes('--skin-checks')) {
+    const { runSkinChecks } = await import('./skin-ui.test.mjs');
+    await runSkinChecks({ page, temporary }).catch(async error => {
+      await page.screenshot({ path: path.join(temporary, 'skin-failure.png') });
+      console.log(`Skin failure screenshot: ${temporary}`); throw error;
+    });
+    assert.deepEqual(errors, [], 'skin switching and visual contracts have no uncaught browser errors');
   } else if (process.argv.includes('--tag-swipe-checks')) {
     const { runTagSwipeChecks } = await import('./tag-swipe-ui.test.mjs');
     await runTagSwipeChecks({ page }).catch(async error => {

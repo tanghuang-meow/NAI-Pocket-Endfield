@@ -1,0 +1,237 @@
+/* Skin: Prism — Frosted glass surfaces, subtle specular rims & luminous accents. */
+:root {
+  --ef-font: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --ef-tag-tint: 12%;
+  --ef-selected-tag-tint: 24%;
+  --prism-glass: color-mix(in srgb, var(--ef-surface) 74%, transparent);
+  --prism-glass-strong: color-mix(in srgb, var(--ef-surface) 84%, transparent);
+  --prism-rim: color-mix(in srgb, var(--ef-ink) 13%, transparent);
+  --prism-spec: inset 0 1px 0 rgb(255 255 255 / .24);
+  --radius: 15px;
+  font-family: var(--ef-font);
+}
+:root[data-theme="light"] {
+  --prism-glass: color-mix(in srgb, var(--ef-surface) 78%, transparent);
+  --prism-spec: inset 0 1px 0 rgb(255 255 255 / .75);
+}
+
+body {
+  background-color: var(--ef-paper);
+  background-image:
+    radial-gradient(circle at 12% 6%, color-mix(in srgb, var(--ef-accent) 16%, transparent) 0%, transparent 46%),
+    radial-gradient(circle at 88% 34%, color-mix(in srgb, var(--ef-character) 16%, transparent) 0%, transparent 48%),
+    radial-gradient(circle at 26% 88%, color-mix(in srgb, var(--ef-camera) 15%, transparent) 0%, transparent 48%);
+  background-attachment: fixed;
+}
+body, button, input, select, textarea { font-family: var(--ef-font); }
+
+button, .button, .ghost {
+  border-radius: 12px;
+  background-color: var(--prism-glass);
+  border: 1px solid var(--prism-rim);
+  box-shadow: var(--prism-spec);
+  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+input, select, textarea {
+  border-radius: 12px;
+  background-color: color-mix(in srgb, var(--ef-paper) 78%, transparent) !important;
+  border-color: var(--prism-rim);
+}
+.ef-palette-preview i { border-radius: 999px; }
+
+.workspace-topbar.topbar {
+  background-color: var(--prism-glass);
+  backdrop-filter: blur(20px) saturate(145%);
+  border-bottom: 1px solid var(--prism-rim);
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--ef-accent) 18%, transparent);
+}
+.workspace-nav.tabs {
+  background-color: var(--prism-glass);
+  backdrop-filter: blur(20px) saturate(140%);
+  border-color: var(--prism-rim);
+}
+.brand-mark, .brand-mark.small {
+  border-radius: 11px;
+  background-color: var(--ef-accent);
+  color: var(--ef-on-accent);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--ef-accent) 42%, transparent);
+}
+.workspace-nav .tab { border-radius: 13px; border: 1px solid transparent; flex-wrap: nowrap; }
+.workspace-nav .tab svg { display: block; }
+.workspace-nav .tab .ef-nav-label { display: none !important; }
+.workspace-nav .tab.active, .workspace-nav .tab.active:hover, .ef-more-grid button.active {
+  background-color: color-mix(in srgb, var(--ef-accent) 22%, var(--prism-glass));
+  color: var(--ef-ink);
+  border-color: color-mix(in srgb, var(--ef-accent) 48%, transparent);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--ef-accent) 22%, transparent), var(--prism-spec);
+}
+.workspace-nav .badge {
+  border-radius: 999px;
+  background-color: var(--ef-accent);
+  color: var(--ef-on-accent);
+}
+
+.editor-command-bar {
+  background-color: color-mix(in srgb, var(--ef-surface) 58%, transparent);
+  backdrop-filter: blur(16px) saturate(135%);
+  border-bottom: 1px solid var(--prism-rim);
+}
+.edit-side-switch, .segmented-control {
+  background-color: var(--prism-glass);
+  border: 1px solid var(--prism-rim);
+  border-radius: 999px;
+  padding: 2px;
+}
+.edit-side-switch button, .segmented-control button {
+  border-radius: 999px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.edit-side-switch button[aria-pressed="true"], .segmented-control .active {
+  background-color: var(--ef-accent) !important;
+  color: var(--ef-on-accent) !important;
+  box-shadow: 0 0 12px color-mix(in srgb, var(--ef-accent) 40%, transparent);
+}
+
+/* Signature Prism gradient progress bar */
+.prompt-meter-bar {
+  height: 6px !important;
+  border-radius: 999px !important;
+  background-color: color-mix(in srgb, var(--ef-ink) 12%, transparent) !important;
+}
+.prompt-meter-bar > i {
+  border-radius: 999px !important;
+  background: linear-gradient(90deg, var(--ef-camera), var(--ef-accent)) !important;
+  box-shadow: 0 0 10px color-mix(in srgb, var(--ef-accent) 48%, transparent);
+}
+.prompt-meter-bar > i[data-state="warn"] {
+  background: linear-gradient(90deg, var(--ef-style), var(--ef-accent)) !important;
+}
+.prompt-meter-bar > i[data-state="over"] {
+  background: linear-gradient(90deg, var(--ef-style), var(--ef-delete)) !important;
+}
+
+.module-nav-button {
+  border-radius: 999px;
+  background-color: var(--prism-glass);
+  border: 1px solid var(--prism-rim);
+  color: var(--ef-muted);
+}
+.module-nav-button.active {
+  background-color: var(--ef-accent);
+  color: var(--ef-on-accent);
+  border-color: transparent;
+  box-shadow: 0 0 14px color-mix(in srgb, var(--ef-accent) 36%, transparent);
+}
+
+.panel, .module-card {
+  background-color: var(--prism-glass);
+  backdrop-filter: blur(18px) saturate(135%);
+  border-radius: 18px;
+  border: 1px solid var(--prism-rim);
+  box-shadow: 0 8px 26px rgb(0 0 0 / .09), var(--prism-spec);
+}
+.character-card {
+  background-color: color-mix(in srgb, var(--ef-character) 10%, var(--prism-glass));
+  backdrop-filter: blur(18px) saturate(135%);
+  border-radius: 18px;
+  border: 1px solid color-mix(in srgb, var(--ef-character) 32%, transparent);
+  box-shadow: 0 8px 26px rgb(0 0 0 / .09), var(--prism-spec);
+}
+.panel-title-row {
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--prism-rim);
+}
+body:not(.tag-layout-legacy) .tag-group.tag-section::before {
+  width: 3px;
+  border-radius: 999px;
+  box-shadow: 0 0 8px color-mix(in srgb, var(--hue, var(--ef-accent)) 55%, transparent);
+}
+
+/* Luminous glass Tag chips */
+.tag-card.tag-chip {
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--chip-hue, var(--ef-muted)) 28%, transparent);
+  box-shadow: var(--prism-spec);
+}
+.tag-card.tag-chip.selected {
+  border-color: var(--chip-hue, var(--ef-accent)) !important;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--chip-hue, var(--ef-accent)) 55%, transparent),
+    0 4px 16px color-mix(in srgb, var(--chip-hue, var(--ef-accent)) 30%, transparent),
+    var(--prism-spec);
+}
+.tag-chip .chip-weight {
+  border-radius: 999px;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--chip-hue, var(--ef-muted)) 34%, transparent);
+}
+body.tag-multi-select .tag-chip::before { border-radius: 999px; }
+.tag-multi-select-button { border-radius: 999px; }
+.tag-multi-select-button[aria-pressed="true"] {
+  box-shadow: 0 0 14px color-mix(in srgb, var(--ef-accent) 40%, transparent);
+}
+.tag-batch-actions {
+  border-radius: 15px;
+  background-color: var(--prism-glass-strong);
+  backdrop-filter: blur(18px);
+  border: 1px solid color-mix(in srgb, var(--ef-accent) 34%, var(--prism-rim));
+  padding: 10px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / .14), var(--prism-spec);
+}
+.tag-dock {
+  border-radius: 18px;
+  background-color: var(--prism-glass-strong);
+  backdrop-filter: blur(22px) saturate(150%);
+  border: 1px solid color-mix(in srgb, var(--ef-accent) 32%, var(--prism-rim));
+  box-shadow: 0 14px 36px rgb(0 0 0 / .24), var(--prism-spec);
+}
+
+body:not(.tag-layout-legacy) .option-strip .parameter-choice input + span,
+.option-strip .parameter-choice input + span { border-radius: 13px !important; }
+body:not(.tag-layout-legacy) .option-strip .parameter-choice input + span::before,
+.option-strip .parameter-choice input + span::before { border-radius: 999px !important; }
+
+.floating-generate-bar {
+  border-radius: 20px;
+  background-color: var(--prism-glass-strong);
+  backdrop-filter: blur(22px) saturate(150%);
+  border: 1px solid var(--prism-rim);
+  box-shadow: 0 12px 32px rgb(0 0 0 / .18), var(--prism-spec);
+}
+.floating-generate-button {
+  border-radius: 14px;
+  box-shadow: 0 4px 18px color-mix(in srgb, var(--ef-accent) 42%, transparent), inset 0 1px 0 rgb(255 255 255 / .34);
+}
+.floating-queue-button, .floating-batch-count, .floating-custom-count { border-radius: 13px; }
+
+.settings-dialog, .workspace-choice-dialog, dialog, .confirm-sheet {
+  border-radius: 20px;
+  background-color: color-mix(in srgb, var(--ef-surface) 92%, transparent);
+  backdrop-filter: blur(24px) saturate(150%);
+  border-color: var(--prism-rim);
+  box-shadow: 0 22px 58px rgb(0 0 0 / .28), var(--prism-spec);
+}
+.settings-dialog-section { border-radius: 16px; background-color: var(--prism-glass); border-color: var(--prism-rim); }
+.gallery-card, .gallery-trash-card { border-radius: 15px; overflow: hidden; border-color: var(--prism-rim); }
+.toast { border-radius: 15px; background-color: var(--prism-glass-strong); backdrop-filter: blur(18px); box-shadow: 0 10px 28px rgb(0 0 0 / .18); }
+.ef-more-grid button { border-radius: 15px; }
+.booru-dialog .booru-tag { border-radius: 13px; }
+.native-endfield-project-link { border-radius: 13px; }
+
+@media (max-width: 720px) {
+  .workspace-nav.tabs {
+    background-color: var(--prism-glass-strong);
+    backdrop-filter: blur(22px) saturate(150%);
+    border-top-color: var(--prism-rim);
+  }
+  .workspace-nav .tab { border-radius: 12px; }
+  .floating-generate-bar { border-radius: 18px; }
+  body:not(.tag-layout-legacy) #stormTab .storm-actions {
+    border-radius: 18px;
+    background-color: var(--prism-glass-strong);
+    backdrop-filter: blur(20px);
+  }
+}

@@ -1,0 +1,311 @@
+/* Skin: Aurora — Multi-color soft ambient plush UI with refined satin controls.
+   Vibrant multi-hue atmosphere lives in the backdrop, hairline shimmer,
+   gradient prompt meter, iridescent card rims and pastel semantic chips;
+   primary & filter buttons stay clean, high-craft satin solids. */
+:root {
+  --ef-font: -apple-system, BlinkMacSystemFont, "SF Pro Rounded", "SF Pro Display", "PingFang SC", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  --ef-tag-tint: 13%;
+  --ef-selected-tag-tint: 25%;
+  --au-rainbow: linear-gradient(90deg, var(--ef-character), var(--ef-style), var(--ef-scene), var(--ef-camera), var(--ef-misc));
+  --au-rim: linear-gradient(135deg,
+    color-mix(in srgb, var(--ef-character) 40%, transparent),
+    color-mix(in srgb, var(--ef-style) 34%, transparent),
+    color-mix(in srgb, var(--ef-scene) 34%, transparent),
+    color-mix(in srgb, var(--ef-camera) 40%, transparent));
+  --au-glass: color-mix(in srgb, var(--ef-surface) 84%, transparent);
+  --au-spec: inset 0 1px 0 rgb(255 255 255 / .46);
+  --radius: 16px;
+  font-family: var(--ef-font);
+}
+:root[data-theme="dark"] {
+  --au-glass: color-mix(in srgb, var(--ef-surface) 80%, transparent);
+  --au-spec: inset 0 1px 0 rgb(255 255 255 / .18);
+}
+
+body {
+  background-color: var(--ef-paper);
+  background-image:
+    radial-gradient(ellipse 68% 42% at 8% 4%, color-mix(in srgb, var(--ef-character) 22%, transparent), transparent 62%),
+    radial-gradient(ellipse 62% 40% at 92% 14%, color-mix(in srgb, var(--ef-camera) 22%, transparent), transparent 62%),
+    radial-gradient(ellipse 58% 38% at 14% 56%, color-mix(in srgb, var(--ef-style) 18%, transparent), transparent 64%),
+    radial-gradient(ellipse 66% 42% at 88% 72%, color-mix(in srgb, var(--ef-scene) 20%, transparent), transparent 62%),
+    radial-gradient(ellipse 64% 38% at 46% 98%, color-mix(in srgb, var(--ef-misc) 22%, transparent), transparent 60%);
+  background-attachment: fixed;
+}
+body, button, input, select, textarea { font-family: var(--ef-font); }
+
+button, .button, .ghost {
+  border-radius: 13px;
+  background-color: var(--au-glass);
+  border: 1px solid color-mix(in srgb, var(--ef-misc) 24%, var(--ef-line));
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--ef-camera) 9%, transparent), var(--au-spec);
+  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+input, select, textarea {
+  border-radius: 13px;
+  background-color: color-mix(in srgb, var(--ef-paper) 84%, transparent) !important;
+  border-color: color-mix(in srgb, var(--ef-misc) 24%, var(--ef-line));
+}
+.ef-palette-preview i { border-radius: 999px; }
+
+/* Pearl-frosted topbar with a delicate 2px iridescent bottom hairline */
+.workspace-topbar.topbar {
+  background-color: var(--au-glass);
+  backdrop-filter: blur(20px) saturate(155%);
+  border-bottom: 0;
+  position: sticky;
+}
+.workspace-topbar.topbar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--au-rainbow);
+  opacity: .72;
+  pointer-events: none;
+}
+.workspace-topbar .workspace-crumb > span {
+  background: var(--au-rainbow);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-weight: 800;
+}
+
+.workspace-nav.tabs {
+  background-color: var(--au-glass);
+  backdrop-filter: blur(20px) saturate(150%);
+  border-color: color-mix(in srgb, var(--ef-misc) 22%, var(--ef-line));
+}
+.brand-mark, .brand-mark.small {
+  border-radius: 13px;
+  background-color: var(--ef-ink);
+  color: var(--ef-surface);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--ef-character) 24%, transparent);
+}
+.workspace-nav .tab { border-radius: 14px; border: 1px solid transparent; flex-wrap: nowrap; }
+.workspace-nav .tab svg { display: block; }
+.workspace-nav .tab .ef-nav-label { display: none !important; }
+.workspace-nav .tab.active, .workspace-nav .tab.active:hover, .ef-more-grid button.active {
+  background-color: color-mix(in srgb, var(--ef-character) 16%, var(--ef-surface));
+  color: var(--ef-ink);
+  border-color: color-mix(in srgb, var(--ef-character) 36%, transparent);
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--ef-character) 16%, transparent), var(--au-spec);
+}
+.workspace-nav .badge {
+  border-radius: 999px;
+  background-color: var(--ef-ink);
+  color: var(--ef-surface);
+}
+
+.editor-command-bar {
+  background-color: color-mix(in srgb, var(--ef-surface) 64%, transparent);
+  backdrop-filter: blur(16px) saturate(145%);
+  border-bottom-color: color-mix(in srgb, var(--ef-character) 16%, var(--ef-line));
+}
+
+/* Refined satin ink segmented controls & module pills (no tacky rainbow fills) */
+.edit-side-switch, .segmented-control {
+  background-color: var(--au-glass);
+  border: 1px solid color-mix(in srgb, var(--ef-character) 22%, var(--ef-line));
+  border-radius: 999px;
+  padding: 3px;
+}
+.edit-side-switch button, .segmented-control button {
+  border-radius: 999px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.edit-side-switch button[aria-pressed="true"], .segmented-control .active {
+  background-color: var(--ef-ink) !important;
+  color: var(--ef-surface) !important;
+  box-shadow: 0 2px 8px rgb(0 0 0 / .14);
+}
+
+/* Signature 5-color Aurora gradient progress bar */
+.prompt-meter-bar {
+  height: 7px !important;
+  border-radius: 999px !important;
+  background-color: var(--au-glass) !important;
+  border: 1px solid color-mix(in srgb, var(--ef-line) 55%, transparent);
+  padding: 1px;
+}
+.prompt-meter-bar > i {
+  border-radius: 999px !important;
+  background: var(--au-rainbow) !important;
+  box-shadow: 0 0 12px color-mix(in srgb, var(--ef-character) 36%, transparent);
+}
+.prompt-meter-bar > i[data-state="warn"] {
+  background: linear-gradient(90deg, var(--ef-style), var(--ef-negative)) !important;
+}
+.prompt-meter-bar > i[data-state="over"] {
+  background: linear-gradient(90deg, var(--ef-negative), var(--ef-delete)) !important;
+}
+
+/* Subtle per-category pastel tint on module pills; active pill stays crisp solid ink */
+.module-nav-button {
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--mod-hue, var(--ef-misc)) 11%, var(--ef-surface));
+  color: var(--ef-ink);
+  border: 1px solid color-mix(in srgb, var(--mod-hue, var(--ef-misc)) 28%, transparent);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--mod-hue, var(--ef-misc)) 8%, transparent);
+}
+.module-nav-button[data-editor-nav="characters"] { --mod-hue: var(--ef-character); }
+.module-nav-button[data-editor-nav="scene"] { --mod-hue: var(--ef-scene); }
+.module-nav-button[data-editor-nav="camera"] { --mod-hue: var(--ef-camera); }
+.module-nav-button[data-editor-nav="style"] { --mod-hue: var(--ef-style); }
+.module-nav-button[data-editor-nav="misc"] { --mod-hue: var(--ef-misc); }
+.module-nav-button[data-editor-nav="uc"] { --mod-hue: var(--ef-negative); }
+.module-nav-button.active {
+  background-color: var(--ef-ink);
+  color: var(--ef-surface);
+  border-color: transparent;
+  font-weight: 700;
+  box-shadow: 0 3px 10px rgb(0 0 0 / .16);
+}
+
+/* Plush rounded panels with delicate iridescent rims */
+.panel, .module-card {
+  background:
+    linear-gradient(155deg, var(--au-glass), var(--au-glass)) padding-box,
+    var(--au-rim) border-box;
+  background-color: var(--ef-surface);
+  backdrop-filter: blur(16px) saturate(140%);
+  border: 1.5px solid transparent;
+  border-radius: 22px;
+  box-shadow: 0 8px 26px color-mix(in srgb, var(--ef-misc) 10%, rgb(0 0 0 / .05)), var(--au-spec);
+}
+.character-card {
+  background:
+    linear-gradient(145deg,
+      color-mix(in srgb, var(--ef-character) 12%, var(--au-glass)),
+      color-mix(in srgb, var(--ef-misc) 8%, var(--au-glass))) padding-box,
+    linear-gradient(135deg,
+      color-mix(in srgb, var(--ef-character) 50%, transparent),
+      color-mix(in srgb, var(--ef-misc) 38%, transparent)) border-box;
+  background-color: var(--ef-surface);
+  backdrop-filter: blur(16px);
+  border: 1.5px solid transparent;
+  border-left: 3px solid var(--ef-character);
+  border-radius: 22px;
+  box-shadow: 0 8px 26px color-mix(in srgb, var(--ef-character) 12%, rgb(0 0 0 / .05)), var(--au-spec);
+}
+.panel-title-row {
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ef-misc) 18%, var(--ef-line));
+}
+body:not(.tag-layout-legacy) .tag-group.tag-section::before {
+  width: 4px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, var(--hue, var(--ef-character)), color-mix(in srgb, var(--hue, var(--ef-character)) 35%, var(--ef-accent)));
+}
+
+/* Plush pastel semantic Tag chips */
+.tag-card.tag-chip {
+  border-radius: 15px;
+  background-image: linear-gradient(135deg,
+    color-mix(in srgb, var(--chip-hue, var(--ef-muted)) 10%, transparent),
+    transparent 70%);
+  border: 1.5px solid color-mix(in srgb, var(--chip-hue, var(--ef-muted)) 30%, transparent);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--chip-hue, var(--ef-muted)) 10%, transparent), var(--au-spec);
+}
+.tag-card.tag-chip.selected {
+  border-color: var(--chip-hue, var(--ef-ink)) !important;
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--chip-hue, var(--ef-ink)) 26%, transparent),
+    0 5px 16px color-mix(in srgb, var(--chip-hue, var(--ef-ink)) 26%, transparent),
+    var(--au-spec);
+}
+.tag-chip .chip-weight {
+  border-radius: 999px;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--chip-hue, var(--ef-muted)) 36%, transparent);
+}
+body.tag-multi-select .tag-chip::before { border-radius: 999px; }
+body.tag-multi-select .tag-chip.selected::before {
+  background-color: var(--chip-hue, var(--ef-ink));
+  border-color: var(--chip-hue, var(--ef-ink));
+  color: var(--ef-surface);
+}
+.tag-multi-select-button { border-radius: 999px; }
+.tag-multi-select-button[aria-pressed="true"] {
+  background-color: var(--ef-ink);
+  color: var(--ef-surface);
+  border-color: var(--ef-ink);
+}
+.tag-batch-actions {
+  border-radius: 18px;
+  background:
+    linear-gradient(var(--au-glass), var(--au-glass)) padding-box,
+    var(--au-rim) border-box;
+  background-color: var(--ef-surface);
+  border: 1.5px solid transparent;
+  padding: 10px;
+  box-shadow: 0 8px 22px color-mix(in srgb, var(--ef-misc) 15%, transparent);
+}
+.tag-dock {
+  border-radius: 20px;
+  background:
+    linear-gradient(var(--au-glass), var(--au-glass)) padding-box,
+    var(--au-rim) border-box;
+  background-color: var(--ef-surface);
+  backdrop-filter: blur(22px) saturate(155%);
+  border: 1.5px solid transparent;
+  box-shadow: 0 14px 36px color-mix(in srgb, var(--ef-misc) 18%, rgb(0 0 0 / .18)), var(--au-spec);
+}
+
+body:not(.tag-layout-legacy) .option-strip .parameter-choice input + span,
+.option-strip .parameter-choice input + span { border-radius: 14px !important; }
+body:not(.tag-layout-legacy) .option-strip .parameter-choice input + span::before,
+.option-strip .parameter-choice input + span::before { border-radius: 999px !important; }
+
+/* Cloud-like floating generate dock with refined single-accent satin CTA */
+.floating-generate-bar {
+  border-radius: 24px;
+  background:
+    linear-gradient(var(--au-glass), var(--au-glass)) padding-box,
+    var(--au-rim) border-box;
+  background-color: var(--ef-surface);
+  backdrop-filter: blur(22px) saturate(160%);
+  border: 1.5px solid transparent;
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--ef-misc) 16%, rgb(0 0 0 / .13)), var(--au-spec);
+}
+.floating-generate-button {
+  border-radius: 16px;
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--ef-accent) 34%, transparent), inset 0 1px 0 rgb(255 255 255 / .38);
+}
+.floating-queue-button, .floating-batch-count, .floating-custom-count { border-radius: 15px; }
+.floating-queue-button {
+  background-color: color-mix(in srgb, var(--ef-camera) 12%, var(--ef-surface));
+  border-color: color-mix(in srgb, var(--ef-camera) 28%, transparent);
+}
+
+.settings-dialog, .workspace-choice-dialog, dialog, .confirm-sheet {
+  border-radius: 22px;
+  background-color: color-mix(in srgb, var(--ef-surface) 94%, transparent);
+  backdrop-filter: blur(24px) saturate(155%);
+  border-color: color-mix(in srgb, var(--ef-misc) 28%, var(--ef-line));
+  box-shadow: 0 22px 58px color-mix(in srgb, var(--ef-misc) 16%, rgb(0 0 0 / .22)), var(--au-spec);
+}
+.settings-dialog-section { border-radius: 18px; }
+.gallery-card, .gallery-trash-card { border-radius: 16px; overflow: hidden; }
+.toast { border-radius: 16px; box-shadow: 0 10px 26px color-mix(in srgb, var(--ef-misc) 16%, rgb(0 0 0 / .12)); }
+.ef-more-grid button { border-radius: 16px; }
+.booru-dialog .booru-tag { border-radius: 14px; }
+.native-endfield-project-link { border-radius: 14px; }
+
+@media (max-width: 720px) {
+  .workspace-nav.tabs {
+    background-color: var(--au-glass);
+    backdrop-filter: blur(22px) saturate(160%);
+    border-top-color: color-mix(in srgb, var(--ef-character) 20%, var(--ef-line));
+  }
+  .workspace-nav .tab { border-radius: 14px; }
+  .workspace-nav .tab .ef-nav-label { display: none; }
+  .floating-generate-bar { border-radius: 20px; }
+  body:not(.tag-layout-legacy) #stormTab .storm-actions { border-radius: 20px; }
+}

@@ -1,0 +1,187 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+
+export async function runSkinChecks({ page, temporary }) {
+  const skins = ['endfield', 'atelier', 'prism', 'aurora', 'folio'];
+  const palettes = ['light', 'dark', 'blue-coral', 'rose-night'];
+  const optionIds = ['qualityToggle', 'preferBrownian', 'varietyBoost', 'nativeAlpha'];
+
+  function contrast(a, b) {
+    const lum = rgb => rgb.slice(0, 3).map(v => v / 255)
+      .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+      .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const x = lum(a), y = lum(b);
+    return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+  }
+
+  async function visual(selector) {
+    return page.locator(selector).first().evaluate(el => {
+      const ctx = document.createElement('canvas').getContext('2d');
+      const rgba = color => {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, 1, 1);
+        return [...ctx.getImageData(0, 0, 1, 1).data];
+      };
+      const style = getComputedStyle(el), mark = getComputedStyle(el, '::before');
+      let bg = [255, 255, 255, 255];
+      for (const node of [...(function* (n) { while (n) { yield n; n = n.parentElement; } })(el)].reverse()) {
+        const color = rgba(getComputedStyle(node).backgroundColor), alpha = color[3] / 255;
+        bg = color.slice(0, 3).map((v, i) => v * alpha + bg[i] * (1 - alpha)).concat(255);
+      }
+      return {
+        color: rgba(style.color),
+        background: bg,
+        backgroundImage: style.backgroundImage,
+        borderRadius: style.borderRadius,
+        mark: mark.content,
+        markOpacity: mark.opacity
+      };
+    });
+  }
+
+  async function selectAppearance(skin, palette) {
+    await page.locator('#openSettingsButton').click();
+    if (skin) await page.locator('#appearanceSkin').selectOption(skin);
+    if (palette) await page.locator('#appearanceTheme').selectOption(palette);
+    await page.locator('#closeSettingsButton').click();
+  }
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => document.querySelector('#appView')?.getAttribute('aria-busy') === 'false');
+  await page.locator('[data-tab="editor"]').click();
+
+  // Seed representative tags across all four semantic categories so tint, contrast and swipe are verified.
+  for (const [group, text] of [
+    ['scene', 'moonlight, starry sky, ancient ruins'],
+    ['camera', 'wide shot, dutch angle'],
+    ['style', 'watercolor, oil painting'],
+    ['misc', 'soft light']
+  ]) {
+    if (!await page.locator(`[data-tag-input="${group}"]`).isVisible()) {
+      await page.locator(`[data-section-add="${group}"]`).click();
+    }
+    await page.locator(`[data-tag-input="${group}"]`).fill(text);
+    await page.locator(`[data-tag-input="${group}"]`).press('Enter');
+    await page.waitForFunction(g => document.querySelector(`.tag-section[data-group="${g}"] .tag-chip`), group);
+  }
+  await page.locator('#model').selectOption({ index: 0 });
+
+  // Verify settings exposes all 5 skins and default is endfield.
+  assert.equal(await page.locator('html').getAttribute('data-ef-skin'), 'endfield');
+  await page.locator('#openSettingsButton').click();
+  const options = await page.locator('#appearanceSkin option').evaluateAll(nodes => nodes.map(n => n.value));
+  assert.deepEqual(options, skins, 'settings exposes all five skins in contract order');
+  await page.locator('#closeSettingsButton').click();
+
+  // Check every new skin across all 4 official palettes, viewports, contrast & option indicators.
+  for (const skin of ['atelier', 'prism', 'aurora', 'folio']) {
+    for (const palette of palettes) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await selectAppearance(skin, palette);
+      assert.equal(await page.locator('html').getAttribute('data-ef-skin'), skin);
+      assert.equal(await page.locator('html').getAttribute('data-ef-palette'), palette);
+
+      // Only the selected skin's stylesheets are active.
+      const mediaState = await page.evaluate(active =>
+        [...document.querySelectorAll('link[data-ef-skin-style]')].every(
+          link => link.media === (link.dataset.efSkinStyle === active ? 'all' : 'not all')
+        ), skin);
+      assert.equal(mediaState, true, `${skin} exclusively activates its own stylesheet group`);
+
+      // Non-endfield skins preserve non-zero rounded corners on tag chips.
+      const chipRadius = await page.locator('.tag-section[data-group="scene"] .tag-chip').first()
+        .evaluate(el => parseFloat(getComputedStyle(el).borderTopLeftRadius));
+      assert.ok(chipRadius >= 4, `${skin} renders rounded tag chips (${chipRadius}px)`);
+
+      // Primary CTA contrast & mobile tap target height.
+      const cta = await visual('.floating-generate-button');
+      assert.ok(contrast(cta.color, cta.background) >= 4.5, `${skin}/${palette} CTA contrast`);
+      const ctaHeight = await page.locator('.floating-generate-button').evaluate(el => el.getBoundingClientRect().height);
+      assert.ok(ctaHeight >= 48, `${skin}/${palette} CTA touch height >= 48px (${ctaHeight})`);
+
+      // Option strip readability & non-color checked mark.
+      for (const id of optionIds) {
+        if (!await page.locator(`#${id}`).isChecked()) await page.locator(`#${id} + span`).click();
+        const on = await visual(`#${id} + span`);
+        assert.ok(contrast(on.color, on.background) >= 4.5, `${skin}/${palette} ${id} checked contrast`);
+        assert.equal(on.backgroundImage, 'none', `${skin}/${palette} ${id} keeps clean background`);
+        assert.equal(on.markOpacity, '1');
+      }
+
+      // Semantic category headings and chip tints stay distinct and legible.
+      const headings = [], tints = [];
+      for (const group of ['scene', 'camera', 'style', 'misc']) {
+        const heading = await visual(`.tag-section[data-group="${group}"] .tag-section-head strong`);
+        assert.ok(contrast(heading.color, heading.background) >= 4.5, `${skin}/${palette} ${group} heading contrast`);
+        headings.push(heading.color.join(','));
+        const chip = await visual(`.tag-section[data-group="${group}"] .tag-chip .chip-line strong`);
+        assert.ok(contrast(chip.color, chip.background) >= 4.5, `${skin}/${palette} ${group} chip contrast`);
+        tints.push(chip.background.join(','));
+      }
+      assert.equal(new Set(headings).size, 4, `${skin}/${palette} keeps 4 distinct category heading colors`);
+      assert.equal(new Set(tints).size, 4, `${skin}/${palette} keeps 4 distinct category chip tints`);
+
+      // No horizontal overflow across narrow mobile & desktop widths.
+      for (const width of [360, 390, 430, 1280]) {
+        await page.setViewportSize({ width, height: 844 });
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
+          `${skin}/${palette} width ${width} has no horizontal overflow`);
+      }
+
+      if (palette === 'dark' || palette === 'light') {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.screenshot({ path: path.join(temporary, `skin-${skin}-${palette}-mobile.png`) });
+      }
+    }
+
+    // Desktop screenshot for visual inspection.
+    await selectAppearance(skin, 'dark');
+    await page.setViewportSize({ width: 1280, height: 844 });
+    await page.screenshot({ path: path.join(temporary, `skin-${skin}-dark-desktop.png`) });
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    // Persistence across reload (first-paint boot.js restores skin + palette).
+    await page.reload();
+    await page.waitForFunction(() => !document.body.classList.contains('native-booting') && document.querySelector('#appView')?.getAttribute('aria-busy') === 'false');
+    assert.equal(await page.locator('html').getAttribute('data-ef-skin'), skin, `${skin} survives reload`);
+    assert.equal(await page.locator('html').getAttribute('data-ef-palette'), 'dark', `${skin} keeps palette on reload`);
+    await page.locator('#openSettingsButton').click();
+    assert.equal(await page.locator('#appearanceSkin').inputValue(), skin);
+    await page.locator('#closeSettingsButton').click();
+  }
+
+  // Verify real horizontal swipe-to-select & deselect works seamlessly under Aurora & Prism.
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, point) => cdp.send('Input.dispatchTouchEvent', {
+    type, touchPoints: point ? [{ ...point, id: 1, radiusX: 3, radiusY: 3 }] : []
+  });
+  for (const skin of ['aurora', 'prism']) {
+    await selectAppearance(skin, 'dark');
+    const chips = page.locator('#editorTab .tag-chip[data-group="scene"]');
+    await chips.first().evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    const points = await chips.locator('.tag-copy').evaluateAll(buttons => buttons.slice(0, 3).map(button => {
+      const r = button.getBoundingClientRect();
+      return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+    }));
+    await touch('touchStart', points[2]);
+    await touch('touchMove', points[1]);
+    await touch('touchMove', points[0]);
+    await touch('touchEnd');
+    assert.equal(await page.locator('#tagMultiSelectButton').getAttribute('aria-pressed'), 'true', `${skin} swipe enters multi-select`);
+    assert.equal(await chips.locator('.tag-copy[aria-pressed="true"]').count(), 3, `${skin} swipe selects all 3 tags`);
+    await page.screenshot({ path: path.join(temporary, `skin-${skin}-swipe-multi.png`) });
+    await page.locator('#tagMultiSelectButton').click();
+    assert.equal(await chips.locator('.tag-copy[aria-pressed="true"]').count(), 0, `${skin} exits multi-select cleanly`);
+  }
+  await cdp.detach();
+
+  // Reduced motion disables transitions across non-Endfield skins.
+  assert.equal(await page.locator('.floating-generate-button').evaluate(el => getComputedStyle(el).transitionDuration), '0s');
+
+  // Restore default skin cleanly.
+  await selectAppearance('endfield', 'light');
+  assert.equal(await page.locator('html').getAttribute('data-ef-skin'), 'endfield');
+  console.log(`PASS skins: all 5 skins registered, 4 new skins verified across 4 palettes, 4 viewports, WCAG contrast, swipe-to-select, reload persistence and reduced motion. Screenshots: ${temporary}`);
+}
